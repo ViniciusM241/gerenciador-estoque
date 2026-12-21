@@ -26,6 +26,7 @@ export const importRowSchema = z
   .strict();
 
 const keys = z.array(z.string().trim().min(1).max(200)).max(20_000);
+const links = z.array(z.object({ key: z.string().trim().min(1).max(200), targetId: z.string().uuid() }).strict()).max(5_000);
 
 /**
  * Escolhas feitas na prévia: cadastros desmarcados e a configuração dos
@@ -34,6 +35,8 @@ const keys = z.array(z.string().trim().min(1).max(200)).max(20_000);
 export const importOptionsSchema = z
   .object({
     exclude: z.object({ colors: keys, sizes: keys, prints: keys, garments: keys, printItems: keys }).strict().optional(),
+    /** Grafias novas que são um cadastro existente ("Off-white" = "Off white"): viram vínculo em vez de cadastro. */
+    links: z.object({ colors: links, sizes: links, prints: links }).strict().optional(),
     listings: z
       .array(
         z

@@ -4,6 +4,7 @@ import { normCode, normText } from '../common/text.js';
 import { discoverCatalog, inferListing, type Discovery } from '../domain/discover.js';
 import { parseVariation, type PrintMode } from '../domain/variation.js';
 import type { ImportOptions, ImportRow } from './import.schema.js';
+import { addAliases } from '../catalog/catalog-admin.js';
 
 /**
  * Etapa da importação diária que monta o catálogo a partir da própria
@@ -17,6 +18,8 @@ import type { ImportOptions, ImportRow } from './import.schema.js';
 
 type Section = 'colors' | 'sizes' | 'prints' | 'garments' | 'printItems';
 type Selectable<T> = T & { selected: boolean };
+/** linkedTo: cadastro existente ao qual esta grafia foi vinculada (não é criada). */
+type Linkable<T> = Selectable<T> & { linkedTo: string | null };
 
 export interface ListingSetup {
   productRef: string;
@@ -33,14 +36,16 @@ export interface ListingSetup {
 export interface CatalogSetup {
   listings: ListingSetup[];
   catalog: {
-    colors: Selectable<Discovery['colors'][number]>[];
-    sizes: Selectable<Discovery['sizes'][number]>[];
-    prints: Selectable<Discovery['prints'][number]>[];
+    colors: Linkable<Discovery['colors'][number]>[];
+    sizes: Linkable<Discovery['sizes'][number]>[];
+    prints: Linkable<Discovery['prints'][number]>[];
     garments: Selectable<Discovery['garments'][number]>[];
     printItems: Selectable<Discovery['printItems'][number]>[];
     unread: Discovery['unread'];
   };
   created: Record<Section, number>;
+  /** Grafias vinculadas a cadastros existentes nesta importação. */
+  linked: number;
   compositions: { confirmed: number; pending: number };
 }
 
@@ -187,12 +192,29 @@ export async function syncCatalog(
     garments: new Set(ex?.garments ?? []),
     printItems: new Set((ex?.printItems ?? []).map(normCode)),
   };
-  const colors = discovery.colors.map((c) => ({ ...c, selected: !off.colors.has(c.key) }));
-  const sizes = discovery.sizes.map((s) => ({ ...s, selected: !off.sizes.has(s.code) }));
-  const prints = discovery.prints.map((p) => ({ ...p, selected: !off.prints.has(p.code) }));
-  const colorOk = new Set(colors.filter((c) => c.selected).map((c) => c.key));
-  const sizeOk = new Set(sizes.filter((s) => s.selected).map((s) => s.code));
-  const printOk = new Set(prints.filter((p) => p.selected).map((p) => p.code));
+  // Vínculos: a grafia nova é um cadastro existente; vira apelido dele em vez de cadastro novo.
+  const link = {
+    colors: new Map((options?.links?.colors ?? []).map((l) => [normText(l.key), l.targetId])),
+    sizes: new Map((options?.links?.sizes ?? []).map((l) => [normCode(l.key), l.targetId])),
+    prints: new Map((options?.links?.prints ?? []).map((l) => [normCode(l.key), l.targetId])),
+  };
+  const linkable = <T,>(x: T, key: string, map: Map<string, string>, excluded: Set<string>) => {
+    const linkedTo = map.get(key) ?? null;
+    return { ...x, linkedTo, selected: !linkedTo && !excluded.has(key) };
+  };
+  const colors = discovery.colors.map((c) => linkable(c, c.key, link.colors, off.colors));
+  const sizes = discovery.sizes.map((s) => linkable(s, s.code, link.sizes, off.sizes));
+  const prints = discovery.prints.map((p) => linkable(p, p.code, link.prints, off.prints));
+  // Disponível = criado agora ou vinculado a um existente.
+  const usable = <T extends { selected: boolean; linkedTo: string | null }>(list: T[], key: (x: T) => string) =>
+    new Set(list.filter((x) => x.selected || x.linkedTo).map(key));
+  const colorOk = usable(colors, (c) => c.key);
+  const sizeOk = usable(sizes, (s) => s.code);
+  const printOk = usable(prints, (p) => p.code);
+  let linked = 0;
+  linked += await addAliases(db, t, 'colors', colors.filter((c) => c.linkedTo).map((c) => ({ text: c.name, targetId: c.linkedTo! })));
+  linked += await addAliases(db, t, 'sizes', sizes.filter((s) => s.linkedTo).map((s) => ({ text: s.code, targetId: s.linkedTo! })));
+  linked += await addAliases(db, t, 'prints', prints.filter((p) => p.linkedTo).map((p) => ({ text: p.code, targetId: p.linkedTo! })));
   const garments = discovery.garments.map((g) => ({
     ...g,
     selected: !off.garments.has(g.key) && (!g.needsColor || colorOk.has(g.colorKey)) && (!g.needsSize || sizeOk.has(g.sizeCode)),
@@ -299,6 +321,7 @@ export async function syncCatalog(
     listings: setups,
     catalog: { colors, sizes, prints, garments, printItems, unread: discovery.unread },
     created,
+    linked,
     compositions: { confirmed, pending },
   };
 }

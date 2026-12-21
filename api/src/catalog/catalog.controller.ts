@@ -23,7 +23,7 @@ import { normCode, normText } from '../common/text.js';
 import { ZodPipe } from '../common/zod.pipe.js';
 import { getFile, putFile } from '../common/file-storage.js';
 import { CurrentUser, type AuthUser } from '../common/user.decorator.js';
-import { CATALOG_KINDS, catalogUsage, deleteCatalogEntry, mergeCatalogEntry, type CatalogKind } from './catalog-admin.js';
+import { addAlias, aliasKind, CATALOG_KINDS, catalogUsage, deleteCatalogEntry, mergeCatalogEntry, removeAlias, type CatalogKind } from './catalog-admin.js';
 import { Color, GarmentType, Print, Size, StockItem } from '../database/models/index.js';
 
 const hex = z.string().regex(/^#[0-9a-fA-F]{6}$/).nullable().optional();
@@ -52,6 +52,7 @@ const gridCreate = z.object({
 const printItemCreate = z.object({ printId: z.string().uuid(), ...itemFields });
 const itemUpdate = z.object({ ...itemFields, active: z.boolean().optional() });
 const mergeBody = z.object({ targetId: z.string().uuid() }).strict();
+const aliasBody = z.object({ text: z.string().trim().min(1).max(60) }).strict();
 
 function kindParam(kind: string): CatalogKind {
   if (!(CATALOG_KINDS as readonly string[]).includes(kind)) notFound('Cadastro');
@@ -90,7 +91,7 @@ export class CatalogController {
 
   /** Cadastros migrados: o nome antigo continua sendo lido como o destino. */
   private async aliases() {
-    const final = (table: string, col: string) =>
+    const final = (table: string, col: string, itemCol: string) =>
       sql(
         this.sequelize,
         `WITH RECURSIVE chain AS (
@@ -98,15 +99,16 @@ export class CatalogController {
            UNION ALL
            SELECT c.alias_id, x.merged_into_id FROM chain c JOIN ${table} x ON x.id = c.target_id WHERE x.merged_into_id IS NOT NULL
          )
-         SELECT a.${col} AS alias, c.target_id AS "targetId"
+         SELECT a.id, a.${col} AS alias, c.target_id AS "targetId",
+                NOT EXISTS (SELECT 1 FROM stock_items si WHERE si.${itemCol} = a.id) AS removable
            FROM chain c JOIN ${table} a ON a.id = c.alias_id JOIN ${table} tg ON tg.id = c.target_id
           WHERE tg.merged_into_id IS NULL ORDER BY 1`,
       );
     const [colors, sizes, prints, garmentTypes] = await Promise.all([
-      final('colors', 'name_norm'),
-      final('sizes', 'code'),
-      final('prints', 'code_norm'),
-      final('garment_types', 'name'),
+      final('colors', 'name_norm', 'color_id'),
+      final('sizes', 'code', 'size_id'),
+      final('prints', 'code_norm', 'print_id'),
+      final('garment_types', 'name', 'garment_type_id'),
     ]);
     return { colors, sizes, prints, garmentTypes };
   }
@@ -131,6 +133,17 @@ export class CatalogController {
     @CurrentUser() user: AuthUser,
   ) {
     return mergeCatalogEntry(this.sequelize, kindParam(kind), id, body.targetId, user.id);
+  }
+
+  /** Outra grafia do mesmo cadastro: "Off-white" na planilha passa a ser lido como "Off white". */
+  @Post('catalog/:kind/:id/aliases')
+  addAlias(@Param('kind') kind: string, @Param('id', ParseUUIDPipe) id: string, @Body(new ZodPipe(aliasBody)) body: z.infer<typeof aliasBody>) {
+    return addAlias(this.sequelize, aliasKind(kind), id, body.text);
+  }
+
+  @Delete('catalog/:kind/aliases/:aliasId')
+  removeAlias(@Param('kind') kind: string, @Param('aliasId', ParseUUIDPipe) aliasId: string) {
+    return removeAlias(this.sequelize, aliasKind(kind), aliasId);
   }
 
   // ---- Cores ----

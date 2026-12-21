@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { Button, ErrorBox, Field, Input, Loading, Modal, Notice, Select, useInvalidateStock } from '../../components/ui';
+import { Badge, Button, ErrorBox, Field, Input, Loading, Modal, Notice, Select, useInvalidateStock } from '../../components/ui';
+import { useCatalog } from '../../lib/queries';
 import { del, get, patch, post } from '../../lib/api';
 import type { CatalogKind, CatalogUsage, MergeResult } from '../../lib/types';
 
@@ -94,6 +95,8 @@ export function ManageModal({ kind, entry, targets, onClose }: { kind: CatalogKi
           </div>
           <ErrorBox error={save.error} />
         </section>
+
+        {kind !== 'garment-types' && <AliasSection kind={kind} entry={entry} />}
 
         {/* Uso */}
         <section className="space-y-1">
@@ -197,5 +200,67 @@ export function ManageModal({ kind, entry, targets, onClose }: { kind: CatalogKi
         </section>
       </div>
     </Modal>
+  );
+}
+
+/** Outras grafias: "Off-white" na planilha passa a ser lido como este cadastro. */
+function AliasSection({ kind, entry }: { kind: Exclude<CatalogKind, 'garment-types'>; entry: ManageEntry }) {
+  const invalidate = useInvalidateStock();
+  const catalog = useCatalog().data;
+  const [text, setText] = useState('');
+  const list = (catalog?.aliases[kind] ?? []).filter((a) => a.targetId === entry.id);
+  const add = useMutation({
+    mutationFn: () => post(`/catalog/${kind}/${entry.id}/aliases`, { text }),
+    onSuccess: async () => {
+      setText('');
+      await invalidate();
+    },
+  });
+  const remove = useMutation({ mutationFn: (id: string) => del(`/catalog/${kind}/aliases/${id}`), onSuccess: () => invalidate() });
+  return (
+    <section className="space-y-2">
+      <h3 className="font-semibold">Outras grafias</h3>
+      <p className="text-slate-600">
+        Formas diferentes de escrever “{entry.name}” na planilha da Shopee. Ao importar, elas são lidas como “{entry.name}” e não viram cadastro novo.
+      </p>
+      {list.length > 0 && (
+        <ul className="flex flex-wrap gap-2">
+          {list.map((a) => (
+            <li key={a.id} className="flex items-center gap-1 rounded-full border border-slate-200 bg-slate-50 py-0.5 pl-3 pr-1">
+              <code>{a.alias}</code>
+              {a.removable ? (
+                <button
+                  type="button"
+                  className="rounded-full px-1.5 text-slate-400 hover:bg-slate-200 hover:text-slate-700 disabled:opacity-40"
+                  aria-label={`Desvincular ${a.alias}`}
+                  title="Desvincular"
+                  disabled={remove.isPending}
+                  onClick={() => remove.mutate(a.id)}
+                >
+                  ✕
+                </button>
+              ) : (
+                <Badge>migrado</Badge>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      <form
+        className="flex flex-wrap items-end gap-2"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (text.trim()) add.mutate();
+        }}
+      >
+        <Field label="Nova grafia">
+          <Input value={text} placeholder={kind === 'colors' ? 'Ex.: Off-white' : kind === 'sizes' ? 'Ex.: ADULTO G' : 'Ex.: NY2'} onChange={(e) => setText(e.target.value)} />
+        </Field>
+        <Button type="submit" variant="secondary" disabled={!text.trim() || add.isPending}>
+          Vincular
+        </Button>
+      </form>
+      <ErrorBox error={add.error || remove.error} />
+    </section>
   );
 }

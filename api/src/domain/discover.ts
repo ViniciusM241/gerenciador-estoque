@@ -103,14 +103,18 @@ function displayName(text: string): string {
 
 /** Separa "Azul NY" em cor + sigla. Retorna null se não sobrar cor. */
 export function splitPiece(raw: string, printMode: PrintMode | null, knownCodes: Set<string>): ReadPiece | null {
-  let tokens = raw.trim().split(/\s+/).filter(Boolean);
-  // "Preto-CR": hífen antes do último termo também separa a sigla.
+  const dropCustom = (t: string[]) => (t.length > 1 && normCode(t.at(-1)!) === CUSTOM_WORD ? t.slice(0, -1) : t);
+  const words = dropCustom(raw.trim().split(/\s+/).filter(Boolean));
+  let tokens = words;
+  // "Preto-CR" / "Preto-PERSONALIZADO": hífen antes do último termo também separa a sigla.
+  let keepHyphen = false;
   const lastTok = tokens.at(-1);
   if (lastTok && lastTok.includes('-')) {
     const i = lastTok.lastIndexOf('-');
-    tokens = [...tokens.slice(0, -1), ...[lastTok.slice(0, i), lastTok.slice(i + 1)].filter(Boolean)];
+    const parts = [...tokens.slice(0, -1), ...[lastTok.slice(0, i), lastTok.slice(i + 1)].filter(Boolean)];
+    tokens = dropCustom(parts);
+    keepHyphen = tokens.length === parts.length;
   }
-  if (tokens.length > 1 && normCode(tokens.at(-1)!) === CUSTOM_WORD) tokens = tokens.slice(0, -1);
   if (tokens.length === 0) return null;
 
   let code: string | null = null;
@@ -121,6 +125,8 @@ export function splitPiece(raw: string, printMode: PrintMode | null, knownCodes:
       tokens = tokens.slice(0, -1);
     }
   }
+  // Sem sigla depois do hífen, o hífen é parte da cor ("Off-white"): mantém o texto como veio.
+  if (!code && keepHyphen) tokens = words;
   const colorText = tokens.join(' ').replace(/^[\s-]+|[\s-]+$/g, '');
   return colorText ? { colorText, code } : null;
 }

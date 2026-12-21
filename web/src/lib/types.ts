@@ -16,7 +16,8 @@ export interface CatalogItem {
   reserved: number;
   incoming: number;
 }
-export interface CatalogAlias { alias: string; targetId: string }
+/** Outra grafia (vínculo) ou cadastro migrado; removable = vínculo puro, sem histórico. */
+export interface CatalogAlias { id: string; alias: string; targetId: string; removable: boolean }
 export interface Catalog {
   colors: Color[];
   garmentTypes: GarmentType[];
@@ -169,20 +170,24 @@ export interface ImportSetup {
     reason: string;
   }[];
   catalog: {
-    colors: (Usage & { key: string; name: string })[];
-    sizes: (Usage & { code: string })[];
-    prints: (Usage & { code: string; numeric: boolean })[];
+    colors: (Usage & { key: string; name: string; linkedTo: string | null })[];
+    sizes: (Usage & { code: string; linkedTo: string | null })[];
+    prints: (Usage & { code: string; numeric: boolean; linkedTo: string | null })[];
     garments: (Usage & { key: string; garmentTypeName: string; colorKey: string; colorName: string; sizeCode: string; needsColor: boolean; needsSize: boolean })[];
     printItems: (Usage & { code: string; needsPrint: boolean })[];
     unread: { skuId: string; variationName: string; reason: string; units: number }[];
   };
   created: { colors: number; sizes: number; prints: number; garments: number; printItems: number };
+  linked?: number;
   compositions: { confirmed: number; pending: number };
 }
 
 export type SetupSection = 'colors' | 'sizes' | 'prints' | 'garments' | 'printItems';
+export type LinkSection = 'colors' | 'sizes' | 'prints';
+export type ImportLinks = Record<LinkSection, { key: string; targetId: string }[]>;
 export interface ImportOptions {
   exclude?: Record<SetupSection, string[]>;
+  links?: ImportLinks;
   listings?: { productRef: string; piecesPerUnit: number; printMode: 'none' | 'in_variation' | 'custom' }[];
 }
 

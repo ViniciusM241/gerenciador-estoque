@@ -36,6 +36,10 @@ describe('splitPiece', () => {
     expect(splitPiece('Azul royal', null, none)).toEqual({ colorText: 'Azul royal', code: null });
     expect(splitPiece('Verde Escuro', null, none)).toEqual({ colorText: 'Verde Escuro', code: null });
     expect(splitPiece('Bordô', null, none)).toEqual({ colorText: 'Bordô', code: null });
+    expect(splitPiece('Off-white', null, none)).toEqual({ colorText: 'Off-white', code: null });
+    expect(splitPiece('Off-white', 'none', none)).toEqual({ colorText: 'Off-white', code: null });
+    expect(splitPiece('Preto-PERSONALIZADO', 'custom', none)).toEqual({ colorText: 'Preto', code: null });
+    expect(splitPiece('Off-white NY', 'in_variation', none)).toEqual({ colorText: 'Off-white', code: 'NY' });
   });
   it('sigla conhecida é reconhecida mesmo fora do formato', () => {
     expect(splitPiece('Preto flor', null, new Set(['FLOR']))).toEqual({ colorText: 'Preto', code: 'FLOR' });

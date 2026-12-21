@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
-import { Badge, Input, Select, Table, Td } from '../../components/ui';
-import { PRINT_MODE_LABELS, type ImportOptions, type ImportSetup, type SetupSection } from '../../lib/types';
+import { Badge, Button, Input, Select, Table, Td } from '../../components/ui';
+import { useCatalog } from '../../lib/queries';
+import { PRINT_MODE_LABELS, type Catalog, type ImportOptions, type ImportSetup, type LinkSection, type SetupSection } from '../../lib/types';
 
 type ListingChoice = NonNullable<ImportOptions['listings']>[number];
 type Choosable = ListingChoice['printMode'];
@@ -13,9 +14,10 @@ const CHOOSABLE: Choosable[] = ['none', 'in_variation', 'custom'];
 export function exclusionsFrom(setup: ImportSetup): Record<SetupSection, string[]> {
   const c = setup.catalog;
   return {
-    colors: c.colors.filter((x) => !x.selected).map((x) => x.key),
-    sizes: c.sizes.filter((x) => !x.selected).map((x) => x.code),
-    prints: c.prints.filter((x) => !x.selected).map((x) => x.code),
+    // Vinculados também vêm desmarcados, mas não são exclusões.
+    colors: c.colors.filter((x) => !x.selected && !x.linkedTo).map((x) => x.key),
+    sizes: c.sizes.filter((x) => !x.selected && !x.linkedTo).map((x) => x.code),
+    prints: c.prints.filter((x) => !x.selected && !x.linkedTo).map((x) => x.code),
     garments: [],
     printItems: [],
   };
@@ -33,6 +35,7 @@ export function SetupReview({
   onToggle,
   onToggleAll,
   onChoose,
+  onLink,
 }: {
   setup: ImportSetup;
   exclude: Record<SetupSection, string[]> | null;
@@ -41,8 +44,25 @@ export function SetupReview({
   onToggle: (section: SetupSection, key: string) => void;
   onToggleAll: (section: SetupSection, keys: string[], checked: boolean) => void;
   onChoose: (productRef: string, choice: { pieces: number; mode: Choosable | null }) => void;
+  onLink: (section: LinkSection, key: string, targetId: string | null) => void;
 }) {
   const c = setup.catalog;
+  const catalog = useCatalog().data;
+  const targets = linkTargets(catalog);
+  const linkCell = (section: LinkSection, key: string, text: string, linkedTo: string | null) => (
+    <LinkCell
+      key="link"
+      value={linkedTo}
+      options={targets[section]}
+      suggestion={linkedTo ? null : similar(text, targets[section])}
+      disabled={disabled}
+      onChange={(id) => onLink(section, key, id)}
+    />
+  );
+  const linkedName = (section: LinkSection, id: string | null) => targets[section].find((t) => t.id === id)?.name;
+  const colorTarget = new Map(c.colors.filter((x) => x.linkedTo).map((x) => [x.key, linkedName('colors', x.linkedTo)]));
+  const sizeTarget = new Map(c.sizes.filter((x) => x.linkedTo).map((x) => [x.code, linkedName('sizes', x.linkedTo)]));
+  const printTarget = new Map(c.prints.filter((x) => x.linkedTo).map((x) => [x.code, linkedName('prints', x.linkedTo)]));
   // Desmarcado só por dependência (cor/tamanho/estampa nova desmarcada): não dá para marcar.
   const blocked = (section: SetupSection, key: string, selected: boolean) =>
     !selected && (section === 'garments' || section === 'printItems') && !(exclude?.[section] ?? []).includes(key);
@@ -105,8 +125,9 @@ export function SetupReview({
 
       {total > 0 && (
         <p className="text-sm text-slate-600">
-          Os cadastros abaixo vêm do nome das variações. Desmarque o que for erro de digitação no anúncio ou leitura errada; o que ficar marcado é
-          criado com saldo zero ao confirmar. Uma sigla é reconhecida quando o último termo da peça está em maiúsculas com até 4 caracteres (
+          Os cadastros abaixo vêm do nome das variações. Se for outra forma de escrever um cadastro que já existe (“Off-white” e “Off white”),
+          escolha <strong>É o mesmo que</strong>: o sistema guarda o vínculo e as próximas importações já leem essa grafia como o cadastro
+          existente. Desmarque o que for leitura errada; o que ficar marcado é criado com saldo zero ao confirmar. Uma sigla é reconhecida quando o último termo da peça está em maiúsculas com até 4 caracteres (
           <code>Azul NY</code>); <code>Azul royal</code> é uma cor.
         </p>
       )}
@@ -114,28 +135,35 @@ export function SetupReview({
       <Pick
         title="Cores"
         section="colors"
-        head={['Nome', 'SKUs', 'Peças']}
-        items={c.colors.map((x) => ({ key: x.key, selected: x.selected, cells: [x.name, x.skus, x.units] }))}
+        head={['Nome', 'SKUs', 'Peças', 'Vincular']}
+        items={c.colors.map((x) => ({ key: x.key, selected: x.selected, linked: !!x.linkedTo, cells: [x.name, x.skus, x.units, linkCell('colors', x.key, x.name, x.linkedTo)] }))}
         {...{ disabled, onToggle, onToggleAll, blocked }}
       />
       <Pick
         title="Tamanhos"
         section="sizes"
-        head={['Código', 'SKUs', 'Unidades']}
-        items={c.sizes.map((x) => ({ key: x.code, selected: x.selected, cells: [<code key="c">{x.code}</code>, x.skus, x.units] }))}
+        head={['Código', 'SKUs', 'Unidades', 'Vincular']}
+        items={c.sizes.map((x) => ({
+          key: x.code,
+          selected: x.selected,
+          linked: !!x.linkedTo,
+          cells: [<code key="c">{x.code}</code>, x.skus, x.units, linkCell('sizes', x.code, x.code, x.linkedTo)],
+        }))}
         {...{ disabled, onToggle, onToggleAll, blocked }}
       />
       <Pick
         title="Estampas"
         section="prints"
-        head={['Sigla', 'SKUs', 'Peças', '']}
+        head={['Sigla', 'SKUs', 'Peças', 'Vincular', '']}
         items={c.prints.map((x) => ({
           key: x.code,
           selected: x.selected,
+          linked: !!x.linkedTo,
           cells: [
             <code key="c">{x.code}</code>,
             x.skus,
             x.units,
+            linkCell('prints', x.code, x.code, x.linkedTo),
             x.numeric ? (
               <Badge key="b" tone="amber">
                 Provável sigla própria do anúncio: prefira Composição › Siglas do anúncio
@@ -155,10 +183,22 @@ export function SetupReview({
           cells: [
             x.garmentTypeName,
             <span key="c">
-              {x.colorName} {x.needsColor && <Badge tone="blue">nova</Badge>}
+              {colorTarget.get(x.colorKey) ? (
+                <>{x.colorName} → {colorTarget.get(x.colorKey)}</>
+              ) : (
+                <>
+                  {x.colorName} {x.needsColor && <Badge tone="blue">nova</Badge>}
+                </>
+              )}
             </span>,
             <span key="s">
-              {x.sizeCode} {x.needsSize && <Badge tone="blue">novo</Badge>}
+              {sizeTarget.get(x.sizeCode) ? (
+                <>{x.sizeCode} → {sizeTarget.get(x.sizeCode)}</>
+              ) : (
+                <>
+                  {x.sizeCode} {x.needsSize && <Badge tone="blue">novo</Badge>}
+                </>
+              )}
             </span>,
             x.skus,
             x.units,
@@ -175,7 +215,8 @@ export function SetupReview({
           selected: x.selected,
           cells: [
             <span key="c">
-              <code>{x.code}</code> {x.needsPrint && <Badge tone="blue">nova</Badge>}
+              <code>{x.code}</code>{' '}
+              {printTarget.get(x.code) ? <>→ {printTarget.get(x.code)}</> : x.needsPrint && <Badge tone="blue">nova</Badge>}
             </span>,
             x.skus,
             x.units,
@@ -211,7 +252,8 @@ export function SetupDone({ setup }: { setup: ImportSetup }) {
   return (
     <p className="text-sm text-slate-600">
       Anúncios configurados: {configured} de {setup.listings.length} novos · criados: {k.colors} cor(es), {k.sizes} tamanho(s), {k.prints}{' '}
-      estampa(s), {k.garments} camiseta(s), {k.printItems} item(ns) de estampa · composições confirmadas: {setup.compositions.confirmed} · para
+      estampa(s), {k.garments} camiseta(s), {k.printItems} item(ns) de estampa
+      {setup.linked ? ` · ${setup.linked} grafia(s) vinculada(s) a cadastros existentes` : ''} · composições confirmadas: {setup.compositions.confirmed} · para
       montar à mão: {setup.compositions.pending}
     </p>
   );
@@ -255,7 +297,7 @@ function Pick({
   title: string;
   section: SetupSection;
   head: string[];
-  items: { key: string; selected: boolean; cells: ReactNode[] }[];
+  items: { key: string; selected: boolean; linked?: boolean; cells: ReactNode[] }[];
   disabled: boolean;
   onToggle: (section: SetupSection, key: string) => void;
   onToggleAll: (section: SetupSection, keys: string[], checked: boolean) => void;
@@ -263,10 +305,11 @@ function Pick({
 }) {
   if (items.length === 0) return null;
   const selected = items.filter((i) => i.selected).length;
+  const linked = items.filter((i) => i.linked).length;
   const keys = items.map((i) => i.key);
   return (
     <Section
-      title={`${title}: ${selected} de ${items.length}`}
+      title={`${title}: ${selected} de ${items.length}${linked ? ` · ${linked} vinculado(s)` : ''}`}
       actions={
         <span className="flex gap-3 text-xs font-normal">
           <button type="button" className="underline disabled:opacity-40" disabled={disabled} onClick={(e) => (e.preventDefault(), onToggleAll(section, keys, true))}>
@@ -282,13 +325,14 @@ function Pick({
         {items.map((i) => {
           const isBlocked = blocked(section, i.key, i.selected);
           return (
-            <tr key={i.key} className={isBlocked ? 'opacity-40' : ''}>
+            <tr key={i.key} className={isBlocked ? 'opacity-40' : i.linked ? 'bg-emerald-50/60' : ''}>
               <Td className="w-8">
                 <input
                   type="checkbox"
                   aria-label={`Criar ${i.key}`}
+                  title={i.linked ? 'Vinculado a um cadastro existente: não será criado' : undefined}
                   checked={i.selected}
-                  disabled={disabled || isBlocked}
+                  disabled={disabled || isBlocked || i.linked}
                   onChange={() => onToggle(section, i.key)}
                 />
               </Td>
@@ -300,5 +344,78 @@ function Pick({
         })}
       </Table>
     </Section>
+  );
+}
+
+type Target = { id: string; name: string; loose: string[] };
+
+/** Ignora maiúsculas, acentos, espaços, hífens e pontuação: "Off-white" ≈ "Off white". */
+export function loose(text: string): string {
+  return text
+    .normalize('NFD')
+    .replace(/\p{Diacritic}/gu, '')
+    .toLocaleLowerCase('pt-BR')
+    .replace(/[^a-z0-9]/g, '');
+}
+
+/** Cadastros existentes que podem receber o vínculo, com as grafias já vinculadas. */
+function linkTargets(catalog: Catalog | undefined): Record<LinkSection, Target[]> {
+  if (!catalog) return { colors: [], sizes: [], prints: [] };
+  const withAliases = (id: string, names: string[], aliases: { alias: string; targetId: string }[]) => [
+    ...names,
+    ...aliases.filter((a) => a.targetId === id).map((a) => a.alias),
+  ];
+  const byName = (a: Target, b: Target) => a.name.localeCompare(b.name, 'pt-BR');
+  return {
+    colors: catalog.colors
+      .map((c) => ({ id: c.id, name: c.name, loose: withAliases(c.id, [c.name], catalog.aliases.colors).map(loose) }))
+      .sort(byName),
+    sizes: catalog.sizes.map((s) => ({ id: s.id, name: s.code, loose: withAliases(s.id, [s.code], catalog.aliases.sizes).map(loose) })),
+    prints: catalog.prints
+      .map((p) => ({ id: p.id, name: `${p.code} — ${p.name}`, loose: withAliases(p.id, [p.code], catalog.aliases.prints).map(loose) }))
+      .sort(byName),
+  };
+}
+
+function similar(text: string, targets: Target[]): Target | null {
+  const l = loose(text);
+  return (l && targets.find((t) => t.loose.includes(l))) || null;
+}
+
+function LinkCell({
+  value,
+  options,
+  suggestion,
+  disabled,
+  onChange,
+}: {
+  value: string | null;
+  options: Target[];
+  suggestion: Target | null;
+  disabled: boolean;
+  onChange: (id: string | null) => void;
+}) {
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <Select
+        aria-label="Vincular a um cadastro existente"
+        className="!h-8 max-w-56 text-xs"
+        disabled={disabled}
+        value={value ?? ''}
+        onChange={(e) => onChange(e.target.value || null)}
+      >
+        <option value="">Criar novo</option>
+        {options.map((o) => (
+          <option key={o.id} value={o.id}>
+            É o mesmo que: {o.name}
+          </option>
+        ))}
+      </Select>
+      {suggestion && (
+        <Button size="sm" variant="secondary" disabled={disabled} onClick={() => onChange(suggestion.id)}>
+          Parece “{suggestion.name}”: vincular
+        </Button>
+      )}
+    </div>
   );
 }

@@ -1,6 +1,7 @@
 import type { Sequelize, Transaction } from 'sequelize';
 import { exec, lockOrdersGlobally, sql } from '../common/db.js';
 import { businessError, notFound } from '../common/errors.js';
+import { normCode, normText } from '../common/text.js';
 import { MovementBatch } from '../stock/ledger.js';
 
 /**
@@ -327,5 +328,92 @@ export async function mergeCatalogEntry(db: Sequelize, kind: CatalogKind, source
     if (left.n > 0) throw new Error('Migração deixou saldo na origem');
 
     return { source: source.name, target: target.name, items: pairs.length, ...totals, movements };
+  });
+}
+
+// ---- Outras grafias (vínculos) ----
+
+/**
+ * Cadastros que aceitam outras grafias. Uma grafia é uma linha oculta
+ * (merged_into_id = destino, sem itens de estoque): a importação lê
+ * "Off-white" como "Off white", do mesmo jeito que lê um cadastro migrado.
+ */
+export const ALIAS_KINDS = ['colors', 'sizes', 'prints'] as const;
+export type AliasKind = (typeof ALIAS_KINDS)[number];
+
+const ALIAS_SQL: Record<AliasKind, { norm: (s: string) => string; column: string; insert: string }> = {
+  colors: {
+    norm: normText,
+    column: 'name_norm',
+    insert: `INSERT INTO colors (name, name_norm, active, merged_into_id)
+             SELECT u.text, u.norm, false, u.target FROM unnest($1::text[], $2::text[], $3::uuid[]) AS u(text, norm, target)
+             ON CONFLICT (name_norm) DO NOTHING RETURNING id`,
+  },
+  sizes: {
+    norm: normCode,
+    column: 'code',
+    insert: `INSERT INTO sizes (code, sort_order, merged_into_id)
+             SELECT u.norm, 0, u.target FROM unnest($1::text[], $2::text[], $3::uuid[]) AS u(text, norm, target)
+             ON CONFLICT (code) DO NOTHING RETURNING id`,
+  },
+  prints: {
+    norm: normCode,
+    column: 'code_norm',
+    insert: `INSERT INTO prints (name, code, code_norm, active, merged_into_id)
+             SELECT u.text, u.text, u.norm, false, u.target FROM unnest($1::text[], $2::text[], $3::uuid[]) AS u(text, norm, target)
+             ON CONFLICT (code_norm) DO NOTHING RETURNING id`,
+  },
+};
+
+export function aliasKind(kind: string): AliasKind {
+  if (!(ALIAS_KINDS as readonly string[]).includes(kind)) businessError('Este cadastro não aceita outras grafias');
+  return kind as AliasKind;
+}
+
+/** Cria grafias (já existentes são ignoradas). Os destinos precisam ser cadastros ativos, não migrados. */
+export async function addAliases(db: Sequelize, t: Transaction, kind: AliasKind, entries: { text: string; targetId: string }[]): Promise<number> {
+  if (entries.length === 0) return 0;
+  const k = KINDS[kind];
+  const a = ALIAS_SQL[kind];
+  const targets = [...new Set(entries.map((e) => e.targetId))];
+  const live = await sql<{ id: string }>(db, `SELECT id FROM ${k.table} WHERE id = ANY($1::uuid[]) AND merged_into_id IS NULL`, [targets], t);
+  if (live.length !== targets.length) businessError(`${k.label} de destino inexistente ou já migrad${kind === 'sizes' ? 'o' : 'a'}`);
+  const rows = await sql(db, a.insert, [entries.map((e) => e.text.trim()), entries.map((e) => a.norm(e.text)), entries.map((e) => e.targetId)], t);
+  return rows.length;
+}
+
+/** Vincula uma grafia a um cadastro. Recusa texto que já é um cadastro ou grafia de outro. */
+export async function addAlias(db: Sequelize, kind: AliasKind, targetId: string, text: string) {
+  const k = KINDS[kind];
+  const a = ALIAS_SQL[kind];
+  return db.transaction(async (t) => {
+    const target = await loadRow(db, k, targetId, t, true);
+    if (target.merged_into_id) businessError(`“${target.name}” já foi migrado; escolha outro cadastro`);
+    const [existing] = await sql<{ id: string; merged_into_id: string | null; name: string }>(
+      db,
+      `SELECT id, merged_into_id, ${k.nameExpr} AS name FROM ${k.table} WHERE ${a.column} = $1`,
+      [a.norm(text)],
+      t,
+    );
+    if (existing?.id === targetId) businessError(`“${text.trim()}” já é a grafia principal deste cadastro`);
+    if (existing?.merged_into_id === targetId) businessError(`“${text.trim()}” já está vinculado a “${target.name}”`);
+    if (existing?.merged_into_id) businessError(`“${text.trim()}” já está vinculado a outro cadastro`);
+    if (existing) businessError(`“${existing.name}” já é um cadastro: use “Migrar” nele para passar tudo para “${target.name}”`);
+    await addAliases(db, t, kind, [{ text, targetId }]);
+    return { alias: a.norm(text), target: target.name };
+  });
+}
+
+/** Desfaz um vínculo. Só para grafias puras: cadastro migrado (com histórico) continua. */
+export async function removeAlias(db: Sequelize, kind: AliasKind, aliasId: string) {
+  const k = KINDS[kind];
+  return db.transaction(async (t) => {
+    const row = await loadRow(db, k, aliasId, t, true);
+    if (!row.merged_into_id) businessError('Não é uma grafia vinculada');
+    const [{ n }] = await sql<{ n: number }>(db, `SELECT count(*)::int AS n FROM stock_items WHERE ${k.column} = $1`, [aliasId], t);
+    if (n > 0) businessError(`“${row.name}” foi migrado com histórico de estoque e não pode ser desvinculado`);
+    await exec(db, `UPDATE ${k.table} SET merged_into_id = $2 WHERE merged_into_id = $1`, [aliasId, row.merged_into_id], t);
+    await exec(db, `DELETE FROM ${k.table} WHERE id = $1`, [aliasId], t);
+    return { removed: row.name };
   });
 }

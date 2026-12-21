@@ -22,7 +22,7 @@ function Aliases({ list, names }: { list: CatalogAlias[]; names: Map<string, str
   if (list.length === 0) return null;
   return (
     <p className="mt-3 text-xs text-slate-500">
-      Migrados (lidos como o destino na importação): {list.map((a) => `${a.alias} → ${names.get(a.targetId) ?? '?'}`).join(' · ')}
+      Outras grafias e cadastros migrados (lidos como o cadastro na importação): {list.map((a) => `${a.alias} → ${names.get(a.targetId) ?? '?'}`).join(' · ')}
     </p>
   );
 }

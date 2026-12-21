@@ -458,7 +458,7 @@ describe('Cadastros: excluir e migrar', () => {
 
     const after = await catalog();
     expect(after.sizes.some((s) => s.code === 'ADULTO G')).toBe(false);
-    expect(after.aliases.sizes).toEqual([{ alias: 'ADULTO G', targetId: g.id }]);
+    expect(after.aliases.sizes).toEqual([expect.objectContaining({ alias: 'ADULTO G', targetId: g.id, removable: false })]);
     expect((await ctx.api.get('/stock/balances')).body.some((r: { id: string }) => r.id === src)).toBe(false);
 
     // A importação seguinte lê "ADULTO G" como G e não recria o tamanho.
@@ -487,7 +487,52 @@ describe('Cadastros: excluir e migrar', () => {
     expect((await balance(ctx.db, ids.pretoG)).on_hand).toBe(before.on_hand + 2);
     const after = await catalog();
     expect(after.colors.some((c) => c.nameNorm === 'pretinho')).toBe(false);
-    expect(after.aliases.colors).toEqual([{ alias: 'pretinho', targetId: preto.id }]);
+    expect(after.aliases.colors).toEqual([expect.objectContaining({ alias: 'pretinho', targetId: preto.id, removable: false })]);
+  });
+
+  it('vincula "Off-white" da planilha a "Off white" em vez de criar outra cor', async () => {
+    const offWhite = await ctx.api.post('/colors', { name: 'Off white' });
+    const g = (await catalog()).sizes.find((s) => s.code === 'G')!;
+    await ctx.api.post('/stock-items/grid', { garmentTypeId: ids.type, colorIds: [offWhite.body.id], sizeIds: [g.id] });
+    const target = await itemId('off white', 'G');
+    const rows = [row({ externalId: '2612LNK00001', skuRaw: 'LISA-OFFW-G', variationName: 'Off-white,G', qty: 2 })];
+
+    const preview = await ctx.api.post('/imports/preview', payload(rows));
+    expect(preview.body.setup.catalog.colors).toEqual([expect.objectContaining({ key: 'off-white', selected: true, linkedTo: null })]);
+
+    const links = { colors: [{ key: 'off-white', targetId: offWhite.body.id }], sizes: [], prints: [] };
+    const linkedPreview = await ctx.api.post('/imports/preview', { ...payload(rows), options: { links } });
+    expect(linkedPreview.body.setup.catalog.colors).toEqual([expect.objectContaining({ key: 'off-white', selected: false, linkedTo: offWhite.body.id })]);
+    expect(await count("SELECT count(*)::int AS n FROM colors WHERE name_norm = $1", 'off-white')).toBe(0); // prévia não grava
+
+    const res = await ctx.api.post('/imports', { ...payload(rows), options: { links } });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body.setup.created.colors).toBe(0);
+    expect(res.body.setup.linked).toBe(1);
+    expect(res.body.setup.compositions).toEqual({ confirmed: 1, pending: 0 });
+    expect((await balance(ctx.db, target)).reserved).toBe(2);
+    const cat = await catalog();
+    expect(cat.colors.some((c) => c.nameNorm === 'off-white')).toBe(false);
+    const alias = (cat.aliases.colors as { id: string; alias: string; targetId: string; removable: boolean }[]).find((a) => a.alias === 'off-white')!;
+    expect(alias).toMatchObject({ targetId: offWhite.body.id, removable: true });
+
+    // Próximas importações já leem a grafia, sem perguntar.
+    const next = await ctx.api.post('/imports', payload([row({ externalId: '2612LNK00002', skuRaw: 'LISA-OFFW-G', variationName: 'Off-white,G' })]));
+    expect(next.body.setup.catalog.colors).toEqual([]);
+    expect((await balance(ctx.db, target)).reserved).toBe(3);
+
+    // Vínculo manual em Cadastros.
+    const add = await ctx.api.post(`/catalog/colors/${offWhite.body.id}/aliases`, { text: 'Offwhite' });
+    expect(add.status, JSON.stringify(add.body)).toBe(201);
+    expect((await ctx.api.post(`/catalog/colors/${offWhite.body.id}/aliases`, { text: ' OFF  WHITE ' })).status).toBe(422);
+    expect((await ctx.api.post(`/catalog/colors/${offWhite.body.id}/aliases`, { text: 'Preto' })).body.message).toMatch(/Migrar/);
+    expect((await ctx.api.post(`/catalog/colors/${offWhite.body.id}/aliases`, { text: 'Off-white' })).status).toBe(422);
+    expect((await ctx.api.post(`/catalog/garment-types/${ids.type}/aliases`, { text: 'X' })).status).toBe(422);
+
+    // Desvincular só grafia pura.
+    expect((await ctx.api.del(`/catalog/colors/aliases/${alias.id}`)).status).toBe(200);
+    const pretinho = (await catalog()).aliases.colors.find((a: { alias: string }) => a.alias === 'pretinho') as { id: string };
+    expect((await ctx.api.del(`/catalog/colors/aliases/${pretinho.id}`)).status).toBe(422);
   });
 });
 

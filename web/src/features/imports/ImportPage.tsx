@@ -5,8 +5,10 @@ import { readSheet } from 'read-excel-file/browser';
 import { Badge, Button, Card, ErrorBox, Icon, Loading, Notice, PageTitle, Table, Td, useInvalidateStock } from '../../components/ui';
 import { extractRows, sha256Hex, type Cell, type ExtractResult } from '../../domain/spreadsheet';
 import { post } from '../../lib/api';
-import type { ImportOptions, ImportSummary, SetupSection } from '../../lib/types';
+import type { ImportOptions, ImportSummary, LinkSection, SetupSection } from '../../lib/types';
 import { SetupDone, SetupReview, exclusionsFrom } from './SetupReview';
+
+const NO_LINKS: Record<LinkSection, Record<string, string>> = { colors: {}, sizes: {}, prints: {} };
 
 /** Leitura que não termina (ex.: worker bloqueado) vira erro em vez de "Lendo…" para sempre. */
 const READ_TIMEOUT_MS = 60_000;
@@ -48,13 +50,27 @@ export function ImportPage() {
   // Escolhas da prévia: cadastros desmarcados e configuração de anúncios novos.
   const [exclude, setExclude] = useState<Record<SetupSection, string[]> | null>(null);
   const [choices, setChoices] = useState<Record<string, { pieces: number; mode: 'none' | 'in_variation' | 'custom' | null }>>({});
+  // Grafias novas vinculadas a um cadastro existente: seção → chave → id do cadastro.
+  const [links, setLinks] = useState<Record<LinkSection, Record<string, string>>>(NO_LINKS);
 
   const options = useMemo<ImportOptions>(() => {
     const listings = Object.entries(choices)
       .filter(([, c]) => c.mode)
       .map(([productRef, c]) => ({ productRef, piecesPerUnit: c.pieces, printMode: c.mode! }));
-    return { ...(exclude ? { exclude } : {}), ...(listings.length ? { listings } : {}) };
-  }, [exclude, choices]);
+    const linkList = (s: LinkSection) => Object.entries(links[s]).map(([key, targetId]) => ({ key, targetId }));
+    const anyLink = Object.values(links).some((m) => Object.keys(m).length > 0);
+    return {
+      ...(exclude ? { exclude } : {}),
+      ...(listings.length ? { listings } : {}),
+      ...(anyLink ? { links: { colors: linkList('colors'), sizes: linkList('sizes'), prints: linkList('prints') } } : {}),
+    };
+  }, [exclude, choices, links]);
+  const link = (section: LinkSection, key: string, targetId: string | null) => {
+    const next = { ...links[section] };
+    if (targetId) next[key] = targetId;
+    else delete next[key];
+    setLinks({ ...links, [section]: next });
+  };
 
   const body = (l: Loaded) => ({ fileName: l.fileName, fileHash: l.fileHash, rows: l.result.rows, options });
   // A prévia é refeita a cada escolha; a chave usa só o hash do arquivo (as linhas não vão para o cache).
@@ -74,6 +90,7 @@ export function ImportPage() {
       setLoaded(null); // descarta as linhas da memória da tela
       setExclude(null);
       setChoices({});
+      setLinks(NO_LINKS);
       await invalidate();
     },
   });
@@ -96,6 +113,7 @@ export function ImportPage() {
     setLoaded(null);
     setExclude(null);
     setChoices({});
+    setLinks(NO_LINKS);
     commit.reset();
     setReading(true);
     try {
@@ -205,6 +223,7 @@ export function ImportPage() {
                 onToggle={toggle}
                 onToggleAll={toggleAll}
                 onChoose={(ref, c) => setChoices({ ...choices, [ref]: c })}
+                onLink={link}
               />
             </div>
           )}
