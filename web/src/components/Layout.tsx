@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { Link, NavLink, Outlet, useLocation } from 'react-router';
+import { Link, NavLink, Outlet, useLocation, useMatches } from 'react-router';
+import { formatTitle, TitleContext, type RouteTitle, type TitleOverride } from '../lib/title';
 import { useAuth } from '../lib/auth';
 import { useLastImport } from '../lib/queries';
 import { Icon, type IconName } from './icons';
@@ -136,10 +137,18 @@ function UserBox() {
 export function Layout() {
   const [open, setOpen] = useState(false);
   const location = useLocation();
+  const matches = useMatches();
+  const [override, setOverride] = useState<TitleOverride | null>(null);
+  const routeTitle = (matches.at(-1)?.handle as RouteTitle | undefined)?.title;
+  const title = override?.path === location.pathname ? override.title : routeTitle;
 
   useEffect(() => {
     window.scrollTo(0, 0);
   }, [location.pathname]);
+
+  useEffect(() => {
+    document.title = formatTitle(title);
+  }, [title]);
 
   return (
     <div className="min-h-screen">
@@ -199,7 +208,9 @@ export function Layout() {
       )}
 
       <main className="mx-auto max-w-7xl px-4 pb-24 pt-6 sm:px-6 lg:pb-10">
-        <Outlet />
+        <TitleContext.Provider value={setOverride}>
+          <Outlet />
+        </TitleContext.Provider>
       </main>
       </div>
 

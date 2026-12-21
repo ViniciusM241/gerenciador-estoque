@@ -1,8 +1,12 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
+import { formatTitle } from '../../lib/title';
 import { Button, ErrorBox, Field, Icon, Input } from '../../components/ui';
 import { useAuth } from '../../lib/auth';
 
 export function LoginPage() {
+  useEffect(() => {
+    document.title = formatTitle('Entrar');
+  }, []);
   const { login } = useAuth();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');

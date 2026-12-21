@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Link, useParams } from 'react-router';
 import { useQuery } from '@tanstack/react-query';
+import { useDocumentTitle } from '../../lib/title';
 import { Button, ErrorBox, Loading } from '../../components/ui';
 import { fmtDateTime } from '../../domain/dates';
 import { get } from '../../lib/api';
@@ -27,6 +28,7 @@ interface Sheet {
 export function BatchSheetPage() {
   const { id } = useParams<{ id: string }>();
   const sheet = useQuery({ queryKey: ['batches', id, 'sheet'], queryFn: () => get<Sheet>(`/batches/${id}/sheet`) });
+  useDocumentTitle(sheet.data && `Folha — ${sheet.data.batch.name}`);
   const [withCards, setWithCards] = useState(true);
 
   if (sheet.isLoading) return <Loading />;
