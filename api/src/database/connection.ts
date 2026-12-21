@@ -1,3 +1,4 @@
+import pg from 'pg';
 import type { Options } from 'sequelize';
 
 /**
@@ -34,6 +35,9 @@ export function connectionOptions(env: NodeJS.ProcessEnv = process.env): Options
   return {
     uri,
     dialect: 'postgres',
+    // Import estático: o Sequelize carrega o driver com require dinâmico, que o
+    // empacotador da Vercel não enxerga ("Please install pg package manually").
+    dialectModule: pg,
     logging: false,
     dialectOptions: ssl ? { ssl } : {},
     pool: { max: Number(env.DB_POOL_MAX ?? 10), min: 0, idle: 10_000, acquire: 30_000, evict: 10_000 },

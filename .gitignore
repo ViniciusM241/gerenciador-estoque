@@ -1,0 +1,10 @@
+node_modules/
+dist/
+coverage/
+.env
+*.local
+private/
+api/storage/
+backups/
+api/test/.storage/
+.vercel/

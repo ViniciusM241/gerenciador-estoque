@@ -1,0 +1,80 @@
+name: Sonda e backup diário
+
+# Secrets necessários:
+#   DATABASE_URL        string de conexão do Postgres de produção
+#                       (no Supabase/serviços gerenciados, use a do "session pooler":
+#                       a conexão direta pode exigir IPv6, indisponível nos executores do GitHub)
+#   BACKUP_PASSPHRASE   senha usada para criptografar o arquivo
+# Variável opcional do repositório:
+#   PG_MAJOR            versão principal do servidor (padrão 16), para usar um pg_dump compatível
+
+on:
+  schedule:
+    - cron: "17 9 * * *" # todo dia, 06:17 em Brasília
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe-and-backup:
+    runs-on: ubuntu-latest
+    env:
+      PG_IMAGE: postgres:${{ vars.PG_MAJOR || '16' }}-alpine
+    services:
+      restore:
+        image: postgres:${{ vars.PG_MAJOR || '16' }}-alpine
+        env:
+          POSTGRES_PASSWORD: restore
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - name: Sonda (atualiza e lê heartbeats)
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: |
+          set -euo pipefail
+          test -n "$DATABASE_URL" || { echo "::error::Secret DATABASE_URL ausente"; exit 1; }
+          docker run --rm -e DATABASE_URL "$PG_IMAGE" \
+            psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -tA \
+            -c "UPDATE heartbeats SET last_seen_at = now() WHERE id = 1 RETURNING last_seen_at;"
+
+      - name: pg_dump
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: |
+          set -euo pipefail
+          mkdir -p backup
+          docker run --rm -e DATABASE_URL -v "$PWD/backup:/backup" "$PG_IMAGE" \
+            pg_dump "$DATABASE_URL" --format=custom --no-owner --no-privileges --file=/backup/estoque.dump
+          ls -lh backup
+
+      - name: Teste de restauração em banco limpo
+        run: |
+          set -euo pipefail
+          URL=postgres://postgres:restore@localhost:5432/postgres
+          docker run --rm --network host -v "$PWD/backup:/backup" "$PG_IMAGE" \
+            pg_restore --no-owner --no-privileges --exit-on-error -d "$URL" /backup/estoque.dump
+          docker run --rm --network host "$PG_IMAGE" psql "$URL" -v ON_ERROR_STOP=1 -tA -c "
+            SELECT 'migrations=' || count(*) FROM sequelize_meta;
+            SELECT 'pedidos=' || count(*) FROM orders;
+            SELECT 'divergencias=' || count(*) FROM check_balances();"
+          test "$(docker run --rm --network host "$PG_IMAGE" psql "$URL" -tA -c 'SELECT count(*) FROM check_balances()')" = "0"
+
+      - name: Criptografa
+        env:
+          BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          test -n "$BACKUP_PASSPHRASE" || { echo "::error::Secret BACKUP_PASSPHRASE ausente"; exit 1; }
+          gpg --batch --yes --pinentry-mode loopback --passphrase "$BACKUP_PASSPHRASE" \
+            --symmetric --cipher-algo AES256 -o "backup/estoque-$(date -u +%Y%m%d).dump.gpg" backup/estoque.dump
+          rm backup/estoque.dump
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: backup-${{ github.run_id }}
+          path: backup/*.gpg
+          retention-days: 30
+          if-no-files-found: error
