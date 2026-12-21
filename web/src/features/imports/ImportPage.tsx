@@ -8,6 +8,25 @@ import { post } from '../../lib/api';
 import type { ImportOptions, ImportSummary, SetupSection } from '../../lib/types';
 import { SetupDone, SetupReview, exclusionsFrom } from './SetupReview';
 
+/** Leitura que não termina (ex.: worker bloqueado) vira erro em vez de "Lendo…" para sempre. */
+const READ_TIMEOUT_MS = 60_000;
+
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('A leitura da planilha não terminou. Recarregue a página e tente de novo; se persistir, veja o console do navegador.')), ms);
+    promise.then(
+      (v) => {
+        clearTimeout(timer);
+        resolve(v);
+      },
+      (e: unknown) => {
+        clearTimeout(timer);
+        reject(e);
+      },
+    );
+  });
+}
+
 interface Loaded {
   fileName: string;
   fileHash: string;
@@ -81,7 +100,7 @@ export function ImportPage() {
     setReading(true);
     try {
       const buffer = await file.arrayBuffer();
-      const [fileHash, data] = await Promise.all([sha256Hex(buffer), readSheet(new Blob([buffer]), 'orders')]);
+      const [fileHash, data] = await Promise.all([sha256Hex(buffer), withTimeout(readSheet(new Blob([buffer]), 'orders'), READ_TIMEOUT_MS)]);
       const result = extractRows(data as Cell[][]);
       const next = { fileName: file.name, fileHash, result };
       setLoaded(next);

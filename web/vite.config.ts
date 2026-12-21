@@ -13,6 +13,8 @@ function csp(apiUrl: string): Plugin {
   const policy = [
     "default-src 'self'",
     "script-src 'self' 'wasm-unsafe-eval'",
+    // read-excel-file lê o .xlsx num Web Worker criado a partir de blob: (sem isso a leitura trava).
+    "worker-src 'self' blob:",
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' blob: data:",
     "media-src 'self' blob:",
