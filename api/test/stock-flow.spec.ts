@@ -230,10 +230,10 @@ describe('Fase 3: relatório', () => {
     await ctx.api.post(`/order-pieces/${talk.piece_id}/print`, { printItemId: ids.printCR });
     expect((await balance(ctx.db, ids.printCR)).reserved).toBe(1);
 
-    // Estampa sem estoque físico: pedido aguarda reposição, não fica pronto.
+    // Estampa sem estoque físico é só controle interno: não segura o pedido nem vira pendência.
     const r2 = (await ctx.api.get('/report')).body;
-    expect(r2.waiting.some((w: { external_id: string }) => w.external_id === '2612PERS0001')).toBe(true);
-    expect(r2.ready.withTracking.concat(r2.ready.withoutTracking).some((w: { external_id: string }) => w.external_id === '2612PERS0001')).toBe(false);
+    const waitingPers = r2.waiting.find((w: { external_id: string }) => w.external_id === '2612PERS0001');
+    expect(waitingPers?.missing.some((m: { itemId: string }) => m.itemId === ids.printCR) ?? false).toBe(false);
     expect(r2.buy.prints.some((p: { id: string; to_buy: number }) => p.id === ids.printCR && p.to_buy === 1)).toBe(true);
   });
 });

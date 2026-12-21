@@ -332,7 +332,7 @@ comprar = max(0, coalesce(min_qty, 0) - livre - incoming)
 
 Se houver linhas pendentes, avise no bloco Comprar que o total está **incompleto**.
 
-**Alocação para "prontos":** percorra os pedidos por `ship_by`, depois `ordered_at`, e consuma virtualmente o `on_hand`. Um pedido só entra se todas as suas camisetas e estampas estiverem cobertas. Estampas sob medida exigem `custom_print_ready`.
+**Alocação para "prontos":** percorra os pedidos por `ship_by`, depois `ordered_at`, e consuma virtualmente o `on_hand`. Um pedido só entra se todas as suas camisetas estiverem cobertas. O estoque de estampas é só controle interno: zerado ou negativo não segura pedidos nem gera pendência (continua aparecendo em Comprar). Estampas sob medida exigem `custom_print_ready`.
 
 **Mensagem sugerida, editável em Configurações:**
 

@@ -26,7 +26,8 @@ export interface AllocationOrder {
 
 /**
  * Alocação virtual (seção 9): percorre os pedidos por ship_by e ordered_at e
- * consome o on_hand. Um pedido só entra se TODAS as peças estiverem cobertas.
+ * consome o on_hand. Um pedido só entra se TODAS as camisetas estiverem cobertas.
+ * Estampas não entram: o estoque delas é só controle interno e não segura pedidos.
  */
 export function allocate(orders: AllocationOrder[], onHand: Map<string, number>) {
   const remaining = new Map([...onHand].map(([k, v]) => [k, Math.max(0, v)]));
@@ -99,7 +100,7 @@ export class ReportService {
            FROM order_lines ol JOIN orders o ON o.id = ol.order_id JOIN skus s ON s.id = ol.sku_id
           WHERE ol.status = 'expanded' AND ol.qty <> ol.reported_qty AND o.status <> 'cancelled'`,
       ),
-      sql(seq, `SELECT id, label, on_hand FROM v_stock_items WHERE on_hand < 0 ORDER BY label`),
+      sql(seq, `SELECT id, label, on_hand FROM v_stock_items WHERE on_hand < 0 AND kind = 'garment' ORDER BY label`),
       sql(seq, `SELECT item_id FROM check_balances()`),
       sql(
         seq,
@@ -211,10 +212,8 @@ export class ReportService {
       const blockers = packBlockers({ ...c, lines: ls, pieces: ps });
       if (blockers.length > 0 || ps.length === 0) continue;
       const needs = new Map<string, number>();
-      for (const p of ps) {
-        needs.set(p.garment_item_id, (needs.get(p.garment_item_id) ?? 0) + 1);
-        if (p.print_item_id) needs.set(p.print_item_id, (needs.get(p.print_item_id) ?? 0) + 1);
-      }
+      // Só camisetas: estampa zerada ou negativa não manda o pedido para "aguardando reposição".
+      for (const p of ps) needs.set(p.garment_item_id, (needs.get(p.garment_item_id) ?? 0) + 1);
       summaries.set(c.id, summarizePieces(ps));
       eligible.push({
         id: c.id,
