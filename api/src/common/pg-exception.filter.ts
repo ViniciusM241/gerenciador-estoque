@@ -1,5 +1,5 @@
 import { ArgumentsHost, Catch, ExceptionFilter, HttpException, Logger } from '@nestjs/common';
-import { BaseError, DatabaseError, UniqueConstraintError, ForeignKeyConstraintError } from 'sequelize';
+import { BaseError, ConnectionError, DatabaseError, UniqueConstraintError, ForeignKeyConstraintError } from 'sequelize';
 
 const CHECK_MESSAGES: Record<string, string> = {
   stock_balances_reserved_check: 'A operação deixaria o saldo reservado negativo',
@@ -30,6 +30,13 @@ export class AppExceptionFilter implements ExceptionFilter {
       res.status(409).json({ message: 'Registro em uso ou referência inválida' });
       return;
     }
+    if (exception instanceof ConnectionError || isConnectionLimit(exception)) {
+      // Banco sem conexão livre (ex.: limite do pooler do Supabase). Temporário: o app tenta de novo.
+      this.logger.warn(`Banco indisponível: ${(exception as Error).message}`);
+      res.setHeader('retry-after', '2');
+      res.status(503).json({ message: 'Banco de dados ocupado. Tente novamente em instantes.' });
+      return;
+    }
     if (exception instanceof DatabaseError) {
       const original = exception.original as { code?: string; constraint?: string; message?: string };
       if (original.code === '23514') {
@@ -46,4 +53,10 @@ export class AppExceptionFilter implements ExceptionFilter {
     this.logger.error(message, exception instanceof Error ? exception.stack : undefined);
     res.status(500).json({ message: 'Erro interno' });
   }
+}
+
+/** Erros de limite de conexões que às vezes chegam fora de ConnectionError. */
+function isConnectionLimit(e: unknown): boolean {
+  const msg = e instanceof Error ? e.message : '';
+  return /EMAXCONN|max clients reached|too many clients|remaining connection slots|ConnectionAcquireTimeout/i.test(msg);
 }
