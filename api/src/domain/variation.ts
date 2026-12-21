@@ -1,6 +1,6 @@
 import { normCode, normText } from '../common/text.js';
 
-export type PrintMode = 'none' | 'in_variation' | 'fixed' | 'custom';
+export type PrintMode = 'none' | 'in_variation' | 'fixed' | 'custom' | 'sequence';
 
 export interface VariationListing {
   piecesPerUnit: number;
@@ -8,6 +8,8 @@ export interface VariationListing {
   defaultPrintId: string | null;
   /** Siglas próprias do anúncio ("1", "ESTAMPA 1"...), já normalizadas. */
   printCodes: { codeNorm: string; printId: string }[];
+  /** Modo sequence: estampa de cada posição (null = lisa), igual em todas as variações. */
+  printSequence?: (string | null)[] | null;
 }
 
 export interface VariationCatalog {
@@ -185,6 +187,17 @@ function applyPrintMode(
       if (!code || code === CUSTOM_WORD) piece.print = 'awaiting_customer';
       else resolve();
       return;
+    case 'sequence': {
+      // Sigla na variação tem prioridade; sem sigla, vale a estampa da posição.
+      if (code) return resolve();
+      const seq = listing.printSequence ?? [];
+      if (index > seq.length) issues.push({ kind: 'missing_print', text: piece.text, piece: index });
+      else if (seq[index - 1]) {
+        piece.printId = seq[index - 1];
+        piece.print = 'defined';
+      } else piece.print = 'none';
+      return;
+    }
   }
 }
 

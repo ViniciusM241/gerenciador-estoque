@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Badge, Button, Card, Empty, ErrorBox, Field, Input, Loading, Modal, Notice, PageTitle, Select, Table, Td, useInvalidateStock } from '../../components/ui';
+import { Badge, Button, ButtonLink, Card, Empty, ErrorBox, Field, Input, Loading, Modal, Notice, PageTitle, Select, Table, Td, useInvalidateStock } from '../../components/ui';
 import { suggestPiecesPerUnit } from '../../domain/listing';
 import { normCode, normText } from '../../domain/text';
 import { ISSUE_LABELS, parseVariation, type Issue, type ParseResult } from '../../domain/variation';
@@ -39,6 +39,7 @@ function suggest(listing: Listing, sku: SkuRow, catalog: Catalog): Suggestion {
       piecesPerUnit: listing.pieces_per_unit ?? 1,
       printMode: listing.print_mode ?? 'none',
       defaultPrintId: listing.default_print_id,
+      printSequence: listing.print_sequence,
       printCodes: listing.print_codes.map((c) => ({ codeNorm: c.code_norm, printId: c.print_id })),
     },
     sku.variation_name,
@@ -150,7 +151,7 @@ export function CompositionPage() {
         g.listing.configured ? (
           <ListingSkus key={g.listing.id} listing={g.listing} suggestions={g.suggestions} catalog={catalog.data!} onManual={(sku, initial) => setManual({ listing: g.listing, sku, initial })} />
         ) : (
-          <ListingConfig key={g.listing.id} listing={g.listing} catalog={catalog.data!} pendingCount={g.pending.length} />
+          <ListingConfig key={g.listing.id} listing={g.listing} catalog={catalog.data!} pending={g.pending} />
         ),
       )}
 
@@ -222,19 +223,57 @@ function IssuesCard({
   );
 }
 
-function ListingConfig({ listing, catalog, pendingCount }: { listing: Listing; catalog: Catalog; pendingCount: number }) {
+function ListingConfig({ listing, catalog, pending, onSaved }: { listing: Listing; catalog: Catalog; pending: SkuRow[]; onSaved?: () => void }) {
   const qc = useQueryClient();
+  const invalidate = useInvalidateStock();
   const defaultType = catalog.garmentTypes.find((t) => t.isDefault)?.id ?? '';
   const [typeId, setTypeId] = useState(listing.garment_type_id ?? defaultType);
   const [pieces, setPieces] = useState(listing.pieces_per_unit ?? suggestPiecesPerUnit(listing.title));
   const [mode, setMode] = useState<PrintMode | ''>(listing.print_mode ?? '');
   const [printId, setPrintId] = useState(listing.default_print_id ?? '');
-  const save = useMutation({
-    mutationFn: () => patch(`/listings/${listing.id}`, { garmentTypeId: typeId, piecesPerUnit: pieces, printMode: mode, defaultPrintId: printId || null }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['listings'] }),
+  // '' = lisa
+  const [sequence, setSequence] = useState<string[]>(() => (listing.print_sequence ?? []).map((p) => p ?? ''));
+  const seq = Array.from({ length: Math.max(0, Math.min(50, pieces || 0)) }, (_, i) => sequence[i] ?? '');
+  const prints = [...catalog.prints].sort((a, b) => a.code.localeCompare(b.code));
+
+  const draft: Listing = {
+    ...listing,
+    garment_type_id: typeId,
+    pieces_per_unit: pieces,
+    print_mode: mode || null,
+    default_print_id: printId || null,
+    print_sequence: mode === 'sequence' ? seq.map((p) => p || null) : null,
+  };
+  const preview = useMemo(
+    () => (mode && typeId && pieces > 0 ? pending.map((sku) => suggest(draft, sku, catalog)) : []),
+    [mode, typeId, pieces, printId, seq.join('|'), pending, catalog],
+  );
+  const ready = preview.filter((p) => p.components);
+
+  const body = () => ({
+    garmentTypeId: typeId,
+    piecesPerUnit: pieces,
+    printMode: mode,
+    defaultPrintId: printId || null,
+    printSequence: mode === 'sequence' ? seq.map((p) => p || null) : null,
   });
+  const save = useMutation({
+    mutationFn: async (confirmAll: boolean) => {
+      await patch(`/listings/${listing.id}`, body());
+      if (confirmAll && ready.length) {
+        await post('/skus/compositions', { items: ready.map((s) => ({ skuId: s.sku.id, components: s.components })) });
+      }
+    },
+    onSuccess: async (_, confirmAll) => {
+      await qc.invalidateQueries({ queryKey: ['listings'] });
+      if (confirmAll) await invalidate();
+      onSaved?.();
+    },
+  });
+  const invalid = !mode || !typeId || pieces < 1 || (mode === 'fixed' && !printId);
+
   return (
-    <Card title={<>Configurar anúncio: {listing.title}</>} actions={<Badge tone="amber">{pendingCount} SKU(s) aguardando</Badge>}>
+    <Card title={<>Configurar anúncio: {listing.title}</>} actions={<Badge tone="amber">{pending.length} SKU(s) aguardando</Badge>}>
       <p className="mb-3 text-xs text-slate-500">Ref. {listing.external_product_id}. Confirme o tipo de peça, as peças por unidade e o modo de estampa.</p>
       <div className="grid gap-3 sm:grid-cols-4">
         <Field label="Tipo de peça">
@@ -263,7 +302,7 @@ function ListingConfig({ listing, catalog, pendingCount }: { listing: Listing; c
           <Field label="Estampa padrão">
             <Select value={printId} onChange={(e) => setPrintId(e.target.value)}>
               <option value="">Selecione…</option>
-              {catalog.prints.map((p) => (
+              {prints.map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.code} — {p.name}
                 </option>
@@ -272,14 +311,84 @@ function ListingConfig({ listing, catalog, pendingCount }: { listing: Listing; c
           </Field>
         )}
       </div>
+
+      {mode === 'sequence' && (
+        <div className="mt-4 rounded-lg border border-slate-200 bg-slate-50 p-3">
+          <p className="mb-2 text-sm text-slate-600">
+            Escolha a estampa de cada peça do kit. A mesma sequência vale para todas as variações do anúncio, inclusive as que vierem nas próximas
+            importações; as cores e o tamanho continuam vindo da variação. Se a variação trouxer uma sigla, a sigla tem prioridade.
+          </p>
+          <div className="grid gap-2 sm:grid-cols-3">
+            {seq.map((value, i) => (
+              <Field key={i} label={`Peça ${i + 1}`}>
+                <Select value={value} onChange={(e) => setSequence(seq.map((v, n) => (n === i ? e.target.value : v)))}>
+                  <option value="">Lisa</option>
+                  {prints.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.code} — {p.name}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+            ))}
+          </div>
+          {seq.length > 1 && seq[0] && (
+            <Button variant="ghost" className="mt-2" onClick={() => setSequence(seq.map(() => seq[0]))}>
+              Usar a estampa da peça 1 em todas
+            </Button>
+          )}
+        </div>
+      )}
+
+      {preview.length > 0 && (
+        <div className="mt-4">
+          <p className="mb-1 text-sm font-medium text-slate-700">
+            Prévia: {ready.length} de {preview.length} variação(ões) pendente(s) ficam prontas com esta configuração
+          </p>
+          <ul className="max-h-56 space-y-0.5 overflow-auto rounded-lg border border-slate-200 p-2 text-xs">
+            {preview.map((p) => (
+              <li key={p.sku.id} className="flex flex-wrap gap-x-2">
+                <code className="rounded bg-slate-100 px-1">{p.sku.variation_name}</code>
+                {p.components ? (
+                  <span className="text-slate-600">→ {p.components.map((c) => componentLabel(c, catalog)).join(' · ')}</span>
+                ) : (
+                  <span className="text-amber-700">
+                    →{' '}
+                    {[
+                      ...p.parse.issues.map((i) => `${ISSUE_LABELS[i.kind]}: ${i.text}`),
+                      ...p.missingCombos.map((m) => `sem item ${m.label}`),
+                      ...p.missingPrintItems.map((m) => `estampa ${m.label} sem item de estoque`),
+                    ].join('; ')}
+                  </span>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
       <ErrorBox error={save.error} />
-      <div className="mt-3">
-        <Button disabled={!mode || !typeId || (mode === 'fixed' && !printId) || save.isPending} onClick={() => save.mutate()}>
-          Confirmar configuração
+      <div className="mt-3 flex flex-wrap gap-2">
+        {ready.length > 0 && (
+          <Button disabled={invalid || save.isPending} onClick={() => save.mutate(true)}>
+            Salvar e confirmar {ready.length} variação(ões)
+          </Button>
+        )}
+        <Button variant={ready.length > 0 ? 'secondary' : 'primary'} disabled={invalid || save.isPending} onClick={() => save.mutate(false)}>
+          {ready.length > 0 ? 'Só salvar a configuração' : 'Confirmar configuração'}
         </Button>
       </div>
     </Card>
   );
+}
+
+function componentLabel(c: Component, catalog: Catalog) {
+  const g = catalog.items.find((i) => i.id === c.garmentItemId)!;
+  const color = catalog.colors.find((x) => x.id === g.color_id)?.name;
+  const size = catalog.sizes.find((x) => x.id === g.size_id)?.code;
+  const pi = c.printItemId ? catalog.items.find((i) => i.id === c.printItemId) : null;
+  const print = pi ? catalog.prints.find((p) => p.id === pi.print_id)?.code : null;
+  return `${color} ${size}${print ? ` > ${print}` : c.requiresCustomPrint ? ' > aguarda cliente' : ''}`;
 }
 
 function ListingSkus({
@@ -317,14 +426,7 @@ function ListingSkus({
     onSuccess: () => qc.invalidateQueries({ queryKey: ['catalog'] }),
   });
 
-  const label = (c: Component) => {
-    const g = catalog.items.find((i) => i.id === c.garmentItemId)!;
-    const color = catalog.colors.find((x) => x.id === g.color_id)?.name;
-    const size = catalog.sizes.find((x) => x.id === g.size_id)?.code;
-    const pi = c.printItemId ? catalog.items.find((i) => i.id === c.printItemId) : null;
-    const print = pi ? catalog.prints.find((p) => p.id === pi.print_id)?.code : null;
-    return `${color} ${size}${print ? ` > ${print}` : c.requiresCustomPrint ? ' > aguarda cliente' : ''}`;
-  };
+  const label = (c: Component) => componentLabel(c, catalog);
 
   return (
     <Card
@@ -332,8 +434,11 @@ function ListingSkus({
       count={suggestions.length}
       actions={
         <>
+          <ButtonLink to={`/pedidos?anuncio=${listing.id}`} variant="secondary">
+            Ver pedidos
+          </ButtonLink>
           <Button variant="secondary" onClick={() => setReconfig(true)}>
-            Configuração
+            Configuração e estampas
           </Button>
           <Button variant="secondary" onClick={() => setCodesOpen(true)}>
             Siglas do anúncio ({listing.print_codes.length})
@@ -415,8 +520,8 @@ function ListingSkus({
       </Table>
       {codesOpen && <PrintCodesModal listing={listing} catalog={catalog} onClose={() => setCodesOpen(false)} />}
       {reconfig && (
-        <Modal title="Configuração do anúncio" onClose={() => setReconfig(false)}>
-          <ListingConfig listing={listing} catalog={catalog} pendingCount={suggestions.length} />
+        <Modal title="Configuração do anúncio" wide onClose={() => setReconfig(false)}>
+          <ListingConfig listing={listing} catalog={catalog} pending={suggestions.map((x) => x.sku)} onSaved={() => setReconfig(false)} />
         </Modal>
       )}
     </Card>

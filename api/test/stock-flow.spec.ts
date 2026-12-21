@@ -365,6 +365,45 @@ describe('Importação monta o catálogo', () => {
     expect(res.body.pieces.reserved).toBe(2);
   });
 
+  it('sequência de estampas por peça vale para todas as variações do kit', async () => {
+    const kit = (externalId: string, variationName: string, skuRaw: string) =>
+      row({ externalId, variationName, skuRaw, productRef: 'KIT3S', productTitle: 'Kit 3 camisetas estampadas' });
+    await ctx.api.post('/imports', payload([kit('2612SEQ00001', 'Preto/Branco/Cinza,G', 'KIT3S-PBC-G')]));
+    const [[listing]] = await ctx.db.query("SELECT id FROM listings WHERE external_product_id = 'KIT3S'");
+    const listingId = (listing as { id: string }).id;
+    const [[ny]] = await ctx.db.query("SELECT p.id, si.id AS item_id FROM prints p JOIN stock_items si ON si.print_id = p.id WHERE p.code_norm = 'NY'");
+    const { id: nyId, item_id: nyItem } = ny as { id: string; item_id: string };
+
+    const base = { garmentTypeId: ids.type, piecesPerUnit: 3, printMode: 'sequence' };
+    expect((await ctx.api.patch(`/listings/${listingId}`, { ...base, printSequence: [nyId] })).status).toBe(400);
+    const ok = await ctx.api.patch(`/listings/${listingId}`, { ...base, printSequence: [nyId, null, nyId] });
+    expect(ok.status, JSON.stringify(ok.body)).toBe(200);
+    expect(ok.body.print_sequence).toEqual([nyId, null, nyId]);
+
+    // Variação nova, com outra ordem de cores: a importação já confirma pela sequência.
+    const reservedBefore = (await balance(ctx.db, nyItem)).reserved;
+    const res = await ctx.api.post('/imports', payload([kit('2612SEQ00002', 'Cinza/Preto/Branco,G', 'KIT3S-CPB-G')]));
+    expect(res.body.setup.compositions.confirmed).toBe(1);
+    const [comps] = await ctx.db.query(
+      `SELECT c.position, col.name_norm AS color, c.print_item_id FROM sku_components c
+         JOIN skus s ON s.id = c.sku_id JOIN stock_items g ON g.id = c.garment_item_id JOIN colors col ON col.id = g.color_id
+        WHERE s.sku_norm = 'KIT3S-CPB-G' ORDER BY c.position`,
+    );
+    expect(comps).toEqual([
+      { position: 1, color: 'cinza', print_item_id: nyItem },
+      { position: 2, color: 'preto', print_item_id: null },
+      { position: 3, color: 'branco', print_item_id: nyItem },
+    ]);
+    expect((await balance(ctx.db, nyItem)).reserved).toBe(reservedBefore + 2);
+
+    // Filtro de pedidos por anúncio.
+    const filtered = await ctx.api.get(`/orders?listingId=${listingId}&limit=500`);
+    expect(filtered.status).toBe(200);
+    expect(filtered.body.map((o: { external_id: string }) => o.external_id).sort()).toEqual(['2612SEQ00001', '2612SEQ00002']);
+    expect(filtered.body[0].listings).toBe('Kit 3 camisetas estampadas');
+    expect((await ctx.api.get('/orders?listingId=nao-e-uuid')).status).toBe(400);
+  });
+
   it('opções da prévia também são estritas', async () => {
     const res = await ctx.api.post('/imports', { ...payload([row({ externalId: '2612CAT00005' })]), options: { buyer: 'x' } });
     expect(res.status).toBe(400);

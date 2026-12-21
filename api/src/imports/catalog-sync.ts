@@ -53,6 +53,7 @@ interface ListingRow {
   pieces_per_unit: number | null;
   print_mode: PrintMode | null;
   default_print_id: string | null;
+  print_sequence: (string | null)[] | null;
 }
 
 interface CatalogRows {
@@ -309,6 +310,7 @@ function compose(l: ListingRow, variation: string, cat: CatalogRows): { garment:
       piecesPerUnit: l.pieces_per_unit ?? 1,
       printMode: l.print_mode ?? 'none',
       defaultPrintId: l.default_print_id,
+      printSequence: l.print_sequence,
       printCodes: cat.codes.filter((c) => c.listing_id === l.id).map((c) => ({ codeNorm: c.code_norm, printId: c.print_id })),
     },
     variation,

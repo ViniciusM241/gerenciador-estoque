@@ -92,7 +92,7 @@ export async function catalogUsage(db: Sequelize, kind: CatalogKind, id: string,
          kind === 'garment-types'
            ? '(SELECT count(*) FROM listings WHERE garment_type_id = $1)::int'
            : kind === 'prints'
-             ? `((SELECT count(*) FROM listings WHERE default_print_id = $1)
+             ? `((SELECT count(*) FROM listings WHERE default_print_id = $1 OR $1 = ANY(print_sequence))
                  + (SELECT count(*) FROM listing_print_codes WHERE print_id = $1))::int`
              : '0'
        } AS listings,
@@ -308,6 +308,7 @@ export async function mergeCatalogEntry(db: Sequelize, kind: CatalogKind, source
     }
     if (kind === 'prints') {
       await exec(db, 'UPDATE listings SET default_print_id = $2 WHERE default_print_id = $1', [sourceId, targetId], t);
+      await exec(db, 'UPDATE listings SET print_sequence = array_replace(print_sequence, $1::uuid, $2::uuid) WHERE $1 = ANY(print_sequence)', [sourceId, targetId], t);
       await exec(db, 'UPDATE listing_print_codes SET print_id = $2 WHERE print_id = $1', [sourceId, targetId], t);
     }
 

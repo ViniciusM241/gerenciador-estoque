@@ -160,3 +160,29 @@ describe('parseVariation — regras complementares', () => {
     expect(r.sizeText).toBe('G');
   });
 });
+
+describe('parseVariation — sequência de estampas por peça', () => {
+  const seq = (printSequence: (string | null)[]) => ({ ...listing('sequence', 3), printSequence });
+
+  it('aplica a estampa de cada posição, qualquer que seja a cor', () => {
+    const r = parseVariation(seq(['p-NY', null, 'p-CR']), 'Cinza/Preto/Branco,G', catalog);
+    expect(r.ok).toBe(true);
+    expect(r.pieces.map((p) => p.colorId)).toEqual([color('cinza'), color('preto'), color('branco')]);
+    expect(r.pieces.map((p) => [p.print, p.printId])).toEqual([
+      ['defined', 'p-NY'],
+      ['none', null],
+      ['defined', 'p-CR'],
+    ]);
+  });
+
+  it('sigla na variação tem prioridade sobre a sequência', () => {
+    const r = parseVariation(seq(['p-NY', 'p-NY', 'p-NY']), 'Preto DG/Branco/Cinza,G', catalog);
+    expect(r.pieces.map((p) => p.printId)).toEqual(['p-DG', 'p-NY', 'p-NY']);
+  });
+
+  it('sequência incompleta não vira peça lisa', () => {
+    const r = parseVariation(seq(['p-NY']), 'Preto/Branco/Cinza,G', catalog);
+    expect(r.ok).toBe(false);
+    expect(r.issues.filter((i) => i.kind === 'missing_print').map((i) => i.piece)).toEqual([2, 3]);
+  });
+});

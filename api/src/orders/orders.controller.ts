@@ -10,6 +10,7 @@ import { OrdersService } from './orders.service.js';
 const listQuery = z.object({
   status: z.string().optional(),
   q: z.string().trim().max(64).optional(),
+  listingId: z.string().uuid().optional(),
   includeHistorical: z.enum(['true', 'false']).optional().transform((v) => v === 'true'),
   limit: z.coerce.number().int().min(1).max(500).default(100),
 });
@@ -35,14 +36,20 @@ export class OrdersController {
       `SELECT o.id, o.external_id, o.status, o.external_status, o.ordered_at, o.ship_by, o.packed_at, o.is_historical,
               (SELECT count(*)::int FROM order_lines ol WHERE ol.order_id = o.id AND ol.status = 'pending') AS pending_lines,
               (SELECT count(*)::int FROM order_pieces p JOIN order_lines ol ON ol.id = p.order_line_id
-                WHERE ol.order_id = o.id AND p.state IN ('reserved', 'consumed')) AS pieces
+                WHERE ol.order_id = o.id AND p.state IN ('reserved', 'consumed')) AS pieces,
+              (SELECT string_agg(DISTINCT l.title, ' · ') FROM order_lines ol
+                 JOIN skus s ON s.id = ol.sku_id JOIN listings l ON l.id = s.listing_id
+                WHERE ol.order_id = o.id) AS listings
          FROM orders o
         WHERE ($1::text IS NULL OR o.status = $1)
           AND ($2::text IS NULL OR o.external_id ILIKE '%' || $2 || '%')
           AND ($3 OR NOT o.is_historical)
+          AND ($5::uuid IS NULL OR EXISTS (
+                SELECT 1 FROM order_lines ol JOIN skus s ON s.id = ol.sku_id
+                 WHERE ol.order_id = o.id AND s.listing_id = $5))
         ORDER BY o.ordered_at DESC
         LIMIT $4`,
-      [q.status ?? null, q.q || null, q.includeHistorical, q.limit],
+      [q.status ?? null, q.q || null, q.includeHistorical, q.limit, q.listingId ?? null],
     );
   }
 

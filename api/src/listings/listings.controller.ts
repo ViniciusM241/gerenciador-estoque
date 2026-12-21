@@ -14,12 +14,18 @@ const listingConfig = z
   .object({
     garmentTypeId: z.string().uuid(),
     piecesPerUnit: z.number().int().min(1).max(50),
-    printMode: z.enum(['none', 'in_variation', 'fixed', 'custom']),
+    printMode: z.enum(['none', 'in_variation', 'fixed', 'custom', 'sequence']),
     defaultPrintId: z.string().uuid().nullable().optional(),
+    /** Modo sequence: estampa de cada posição (null = lisa). */
+    printSequence: z.array(z.string().uuid().nullable()).max(50).nullable().optional(),
   })
   .refine((v) => v.printMode !== 'fixed' || !!v.defaultPrintId, {
     message: 'Modo "fixa" exige a estampa padrão',
     path: ['defaultPrintId'],
+  })
+  .refine((v) => v.printMode !== 'sequence' || v.printSequence?.length === v.piecesPerUnit, {
+    message: 'Informe a estampa de cada peça do kit',
+    path: ['printSequence'],
   });
 
 const printCode = z.object({ code: z.string().trim().min(1).max(60), printId: z.string().uuid() });
@@ -75,12 +81,18 @@ export class ListingsController {
 
   @Patch('listings/:id')
   async configure(@Param('id', ParseUUIDPipe) id: string, @Body(new ZodPipe(listingConfig)) body: z.infer<typeof listingConfig>) {
+    const sequence = body.printMode === 'sequence' ? body.printSequence! : null;
+    const printIds = [...new Set((sequence ?? []).filter((p): p is string => !!p))];
+    if (printIds.length) {
+      const found = await sql<{ id: string }>(this.sequelize, 'SELECT id FROM prints WHERE id = ANY($1::uuid[]) AND merged_into_id IS NULL', [printIds]);
+      if (found.length !== printIds.length) businessError('Estampa inválida na sequência');
+    }
     const rows = await sql(
       this.sequelize,
       `UPDATE listings SET garment_type_id = $2, pieces_per_unit = $3, print_mode = $4,
-              default_print_id = $5, configured = true
+              default_print_id = $5, print_sequence = $6::uuid[], configured = true
         WHERE id = $1 RETURNING *`,
-      [id, body.garmentTypeId, body.piecesPerUnit, body.printMode, body.printMode === 'fixed' ? body.defaultPrintId : body.defaultPrintId ?? null],
+      [id, body.garmentTypeId, body.piecesPerUnit, body.printMode, body.defaultPrintId ?? null, sequence],
     );
     return rows[0] ?? notFound('Anúncio');
   }

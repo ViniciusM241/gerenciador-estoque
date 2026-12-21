@@ -1,6 +1,6 @@
 import { Column, DataType, Default, Model, PrimaryKey, Table } from 'sequelize-typescript';
 
-export type PrintMode = 'none' | 'in_variation' | 'fixed' | 'custom';
+export type PrintMode = 'none' | 'in_variation' | 'fixed' | 'custom' | 'sequence';
 
 @Table({ tableName: 'listings', underscored: true, updatedAt: false })
 export class Listing extends Model {
@@ -11,6 +11,7 @@ export class Listing extends Model {
   @Column(DataType.INTEGER) declare piecesPerUnit: number | null;
   @Column(DataType.TEXT) declare printMode: PrintMode | null;
   @Column(DataType.UUID) declare defaultPrintId: string | null;
+  @Column(DataType.ARRAY(DataType.UUID)) declare printSequence: (string | null)[] | null;
   @Default(false) @Column(DataType.BOOLEAN) declare configured: boolean;
   declare createdAt: Date;
 }

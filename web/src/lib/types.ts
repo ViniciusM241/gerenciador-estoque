@@ -67,7 +67,7 @@ export interface StockRow {
   to_buy: number;
 }
 
-export type PrintMode = 'none' | 'in_variation' | 'fixed' | 'custom';
+export type PrintMode = 'none' | 'in_variation' | 'fixed' | 'custom' | 'sequence';
 export interface Listing {
   id: string;
   external_product_id: string;
@@ -76,6 +76,7 @@ export interface Listing {
   pieces_per_unit: number | null;
   print_mode: PrintMode | null;
   default_print_id: string | null;
+  print_sequence: (string | null)[] | null;
   configured: boolean;
   sku_count: number;
   pending_skus: number;
@@ -199,6 +200,7 @@ export const PRINT_MODE_LABELS: Record<PrintMode, string> = {
   none: 'Lisa (sem estampa)',
   in_variation: 'Sigla na variação',
   fixed: 'Estampa fixa',
+  sequence: 'Mesma sequência em todas as variações',
   custom: 'Personalizada (definida com o cliente)',
 };
 

@@ -1,10 +1,10 @@
-import { useState } from 'react';
-import { Link } from 'react-router';
+import { useMemo, useState } from 'react';
+import { Link, useSearchParams } from 'react-router';
 import { useQuery } from '@tanstack/react-query';
 import { Badge, Card, ErrorBox, Input, Loading, PageTitle, Select, Table, Td } from '../../components/ui';
 import { fmtDateTime, fmtDay } from '../../domain/dates';
 import { get } from '../../lib/api';
-import { STATUS_LABELS } from '../../lib/types';
+import { STATUS_LABELS, type Listing } from '../../lib/types';
 
 interface OrderRow {
   id: string;
@@ -17,14 +17,32 @@ interface OrderRow {
   is_historical: boolean;
   pending_lines: number;
   pieces: number;
+  listings: string | null;
 }
 
 export function OrdersPage() {
   const [q, setQ] = useState('');
   const [status, setStatus] = useState('');
   const [historical, setHistorical] = useState(false);
-  const params = new URLSearchParams({ limit: '300', includeHistorical: String(historical), ...(q && { q }), ...(status && { status }) });
-  const list = useQuery({ queryKey: ['orders', q, status, historical], queryFn: () => get<OrderRow[]>(`/orders?${params}`) });
+  // O anúncio fica na URL (/pedidos?anuncio=...) para outras telas poderem abrir a lista já filtrada.
+  const [search, setSearch] = useSearchParams();
+  const listingId = search.get('anuncio') ?? '';
+  const setListingId = (id: string) => {
+    const next = new URLSearchParams(search);
+    if (id) next.set('anuncio', id);
+    else next.delete('anuncio');
+    setSearch(next, { replace: true });
+  };
+  const listings = useQuery({ queryKey: ['listings'], queryFn: () => get<Listing[]>('/listings') });
+  const listingOptions = useMemo(() => [...(listings.data ?? [])].sort((a, b) => a.title.localeCompare(b.title, 'pt-BR')), [listings.data]);
+  const params = new URLSearchParams({
+    limit: '300',
+    includeHistorical: String(historical),
+    ...(q && { q }),
+    ...(status && { status }),
+    ...(listingId && { listingId }),
+  });
+  const list = useQuery({ queryKey: ['orders', q, status, historical, listingId], queryFn: () => get<OrderRow[]>(`/orders?${params}`) });
 
   return (
     <div className="space-y-4">
@@ -39,6 +57,14 @@ export function OrdersPage() {
             </option>
           ))}
         </Select>
+        <Select value={listingId} onChange={(e) => setListingId(e.target.value)} aria-label="Anúncio" className="max-w-xs">
+          <option value="">Todos os anúncios</option>
+          {listingOptions.map((l) => (
+            <option key={l.id} value={l.id}>
+              {l.title} ({l.external_product_id})
+            </option>
+          ))}
+        </Select>
         <label className="flex items-center gap-2 text-sm">
           <input type="checkbox" checked={historical} onChange={(e) => setHistorical(e.target.checked)} /> Incluir históricos
         </label>
@@ -49,7 +75,8 @@ export function OrdersPage() {
         <ErrorBox error={list.error} />
       ) : (
         <Card>
-          <Table head={['Pedido', 'Status', 'Criado', 'Prazo', 'Peças', 'Embalado']}>
+          {list.data!.length === 300 && <p className="mb-2 text-xs text-slate-500">Mostrando os 300 mais recentes. Use os filtros para refinar.</p>}
+          <Table head={['Pedido', 'Anúncio', 'Status', 'Criado', 'Prazo', 'Peças', 'Embalado']}>
             {list.data!.map((o) => (
               <tr key={o.id}>
                 <Td>
@@ -57,6 +84,9 @@ export function OrdersPage() {
                     {o.external_id}
                   </Link>{' '}
                   {o.is_historical && <Badge>Histórico</Badge>}
+                </Td>
+                <Td className="max-w-xs truncate text-slate-600" title={o.listings ?? ''}>
+                  {o.listings}
                 </Td>
                 <Td>
                   <StatusBadge status={o.status} /> {o.pending_lines > 0 && <Badge tone="amber">Pendente</Badge>}
