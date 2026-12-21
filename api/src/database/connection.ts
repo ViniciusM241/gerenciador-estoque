@@ -10,7 +10,9 @@ import type { Options } from 'sequelize';
  *                      verify confere o certificado com DATABASE_CA_CERT.
  * - DATABASE_CA_CERT   certificado da CA em PEM (no Supabase: Database → SSL → Download).
  *                      Aceita "\n" literais no lugar das quebras de linha.
- * - DB_POOL_MAX        conexões por instância (padrão 10; em serverless use 2–3).
+ * - DB_POOL_MAX        conexões por instância (padrão 10; na Vercel, 3).
+ *                      Na Vercel com o session pooler do Supabase (porta 5432), que
+ *                      prende uma vaga por conexão, o limite cai para 1 e há aviso no log.
  *
  * Mantenha em sincronia com database/config.cjs (usado pelas migrations).
  */
@@ -32,6 +34,16 @@ export function connectionOptions(env: NodeJS.ProcessEnv = process.env): Options
     throw new Error(`DATABASE_SSL inválido: ${mode} (use disable, require ou verify)`);
   }
 
+  const serverless = !!env.VERCEL;
+  let poolMax = Number(env.DB_POOL_MAX ?? (serverless ? 3 : 10));
+  if (serverless && isSupabaseSessionPooler(uri)) {
+    console.warn(
+      'DATABASE_URL usa o session pooler do Supabase (porta 5432): cada instância prende conexões e o limite do projeto ' +
+        'se esgota (EMAXCONNSESSION). Use a string do Transaction pooler (porta 6543). Limitando a 1 conexão por instância.',
+    );
+    poolMax = 1;
+  }
+
   return {
     uri,
     dialect: 'postgres',
@@ -40,6 +52,16 @@ export function connectionOptions(env: NodeJS.ProcessEnv = process.env): Options
     dialectModule: pg,
     logging: false,
     dialectOptions: ssl ? { ssl } : {},
-    pool: { max: Number(env.DB_POOL_MAX ?? 10), min: 0, idle: 10_000, acquire: 30_000, evict: 10_000 },
+    pool: { max: poolMax, min: 0, idle: 10_000, acquire: 30_000, evict: 10_000 },
   };
+}
+
+/** Pooler do Supabase em modo sessão: host *.pooler.supabase.com na porta 5432. */
+export function isSupabaseSessionPooler(uri: string): boolean {
+  try {
+    const u = new URL(uri);
+    return u.hostname.endsWith('.pooler.supabase.com') && (u.port || '5432') === '5432';
+  } catch {
+    return false;
+  }
 }
