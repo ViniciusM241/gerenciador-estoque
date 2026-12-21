@@ -1,0 +1,5 @@
+test/
+storage/
+coverage/
+*.spec.ts
+.env
