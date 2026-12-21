@@ -16,6 +16,19 @@ function checkProductionEnv() {
   if (!process.env.WEB_ORIGIN) throw new Error('WEB_ORIGIN não definida: informe a URL do site (CORS)');
 }
 
+/** "https://Site.vercel.app/" e "https://site.vercel.app" são a mesma origem. */
+export function normalizeOrigin(value: string): string {
+  try {
+    return new URL(value.trim()).origin.toLowerCase();
+  } catch {
+    return value.trim().replace(/\/+$/, '').toLowerCase();
+  }
+}
+
+export function allowedOrigins(list: string): Set<string> {
+  return new Set(list.split(',').map(normalizeOrigin).filter(Boolean));
+}
+
 /**
  * Cria e configura a aplicação, sem abrir porta. Usada por main.ts (servidor
  * Node comum) e por serverless.ts (função da Vercel): o código é o mesmo.
@@ -26,7 +39,17 @@ export async function createApp(): Promise<NestExpressApplication> {
   const app = await NestFactory.create<NestExpressApplication>(AppModule, { logger: ['error', 'warn', 'log'] });
   app.setGlobalPrefix('api');
   app.useBodyParser('json', { limit: '20mb' });
-  app.enableCors({ origin: (process.env.WEB_ORIGIN ?? 'http://localhost:5173').split(',').map((o) => o.trim()), credentials: false });
+  const allowed = allowedOrigins(process.env.WEB_ORIGIN ?? 'http://localhost:5173');
+  app.enableCors({
+    origin: (origin, done) => {
+      // Sem Origin: chamada direta (barra de endereço, curl, sonda), não é CORS.
+      if (!origin || allowed.has(normalizeOrigin(origin))) return done(null, true);
+      console.warn(`CORS: origem recusada ${origin}. Permitidas: ${[...allowed].join(', ')} (ajuste WEB_ORIGIN)`);
+      return done(null, false);
+    },
+    credentials: false,
+    maxAge: 600,
+  });
   app.disable('x-powered-by');
   return app;
 }
