@@ -20,6 +20,7 @@ export async function createContext(): Promise<Ctx> {
   const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
   const app = moduleRef.createNestApplication({ logger: false });
   app.setGlobalPrefix('api');
+  (app as unknown as { useBodyParser: (t: string, o: object) => void }).useBodyParser('json', { limit: '20mb' });
   await app.init();
   const db = app.get<Sequelize>(getConnectionToken());
   await resetData(db);

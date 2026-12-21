@@ -113,6 +113,7 @@ export async function syncCatalog(
   const knownCodes = new Set([...cat.prints.map((p) => p.code_norm), ...cat.codes.map((c) => c.code_norm)]);
   const choices = new Map((options?.listings ?? []).map((c) => [c.productRef, c]));
   const setups: ListingSetup[] = [];
+  const configure: { id: string; pieces: number; mode: string }[] = [];
   for (const l of listings.filter((x) => !x.configured)) {
     const variations = skusByListing.filter((s) => s.listing_id === l.id).map((s) => s.variation_name);
     const inferred = inferListing(l.title, variations, knownCodes);
@@ -129,14 +130,16 @@ export async function syncCatalog(
       chosen: !!choice,
       reason: defaultType ? inferred.reason : 'Cadastre um tipo de peça padrão',
     });
-    if (printMode && defaultType) {
-      await exec(
-        db,
-        `UPDATE listings SET garment_type_id = $2, pieces_per_unit = $3, print_mode = $4, configured = true WHERE id = $1`,
-        [l.id, defaultType, piecesPerUnit, printMode],
-        t,
-      );
-    }
+    if (printMode && defaultType) configure.push({ id: l.id, pieces: piecesPerUnit, mode: printMode });
+  }
+  if (configure.length) {
+    await exec(
+      db,
+      `UPDATE listings l SET garment_type_id = $1, pieces_per_unit = u.pieces, print_mode = u.mode, configured = true
+         FROM unnest($2::uuid[], $3::int[], $4::text[]) AS u(id, pieces, mode) WHERE l.id = u.id`,
+      [defaultType, configure.map((c) => c.id), configure.map((c) => c.pieces), configure.map((c) => c.mode)],
+      t,
+    );
   }
   listings = await sql<ListingRow>(db, 'SELECT * FROM listings WHERE id = ANY($1::uuid[])', [ids], t);
   const listingById = new Map(listings.map((l) => [l.id, l]));
@@ -261,6 +264,8 @@ export async function syncCatalog(
   cat = await loadCatalog(db, t);
   let confirmed = 0;
   let pending = 0;
+  const comp = { sku: [] as string[], pos: [] as number[], garment: [] as string[], print: [] as (string | null)[], custom: [] as boolean[] };
+  const confirmedIds: string[] = [];
   for (const s of importSkus.filter((x) => x.composition_status === 'pending')) {
     const l = listingById.get(s.listing_id)!;
     const components = l.configured ? compose(l, s.variation_name, cat) : null;
@@ -268,16 +273,25 @@ export async function syncCatalog(
       pending++;
       continue;
     }
+    components.forEach((c, i) => {
+      comp.sku.push(s.id);
+      comp.pos.push(i + 1);
+      comp.garment.push(c.garment);
+      comp.print.push(c.print);
+      comp.custom.push(c.custom);
+    });
+    confirmedIds.push(s.id);
+    confirmed++;
+  }
+  if (confirmedIds.length) {
     await exec(
       db,
       `INSERT INTO sku_components (sku_id, position, garment_item_id, print_item_id, requires_custom_print)
-       SELECT $1, u.ord, u.garment, u.print, u.custom
-         FROM unnest($2::uuid[], $3::uuid[], $4::boolean[]) WITH ORDINALITY AS u(garment, print, custom, ord)`,
-      [s.id, components.map((c) => c.garment), components.map((c) => c.print), components.map((c) => c.custom)],
+       SELECT * FROM unnest($1::uuid[], $2::int[], $3::uuid[], $4::uuid[], $5::boolean[])`,
+      [comp.sku, comp.pos, comp.garment, comp.print, comp.custom],
       t,
     );
-    await exec(db, `UPDATE skus SET composition_status = 'confirmed' WHERE id = $1`, [s.id], t);
-    confirmed++;
+    await exec(db, `UPDATE skus SET composition_status = 'confirmed' WHERE id = ANY($1::uuid[])`, [confirmedIds], t);
   }
 
   return {

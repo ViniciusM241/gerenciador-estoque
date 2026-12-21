@@ -8,6 +8,7 @@ import { normCode } from '../common/text.js';
 import { ZodPipe } from '../common/zod.pipe.js';
 import { CurrentUser, type AuthUser } from '../common/user.decorator.js';
 import { OrderEngine } from '../orders/order-engine.service.js';
+import type { OrderStatus } from '../database/models/index.js';
 
 const listingConfig = z
   .object({
@@ -200,11 +201,17 @@ export class ListingsController {
       const batch = this.engine.newBatch(t, user.id);
       let reserved = 0;
       let consumed = 0;
-      for (const o of orders) {
-        const locked = await this.engine.lockOrder(t, o.id);
-        const r = await this.engine.applyEffects(t, locked, batch);
-        reserved += r.reserved;
-        consumed += r.consumed;
+      if (orders.length) {
+        const locked = await sql<{ id: string; status: OrderStatus; is_historical: boolean }>(
+          this.sequelize,
+          'SELECT id, status, is_historical FROM orders WHERE id = ANY($1::uuid[]) ORDER BY id FOR UPDATE',
+          [orders.map((o) => o.id)],
+          t,
+        );
+        for (const r of (await this.engine.applyEffectsMany(t, locked, batch)).values()) {
+          reserved += r.reserved;
+          consumed += r.consumed;
+        }
       }
       const movements = await batch.flush();
       return { skus: skuIds.length, orders: orders.length, reserved, consumed, movements };

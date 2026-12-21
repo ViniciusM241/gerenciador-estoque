@@ -155,156 +155,7 @@ export class ImportService {
     summary.listings.unconfigured = summary.setup.listings.filter((l) => !l.printMode).length;
 
     const batch = this.engine.newBatch(t, userId);
-
-    for (const [externalId, orderRows] of byOrder) {
-      const head = orderRows[0];
-      const mapped = mapStatus(head.externalStatus, rules);
-      if (!mapped) alert('unknown_status', head.externalStatus);
-      const incoming: OrderStatus = mapped ?? 'unknown';
-
-      const [existing] = await sql<EngineOrder & { ship_by: Date | null; paid_at: Date | null; external_status: string; return_status: string | null }>(
-        this.sequelize,
-        'SELECT * FROM orders WHERE external_id = $1 FOR UPDATE',
-        [externalId],
-        t,
-      );
-
-      let order: EngineOrder;
-      let changed = false;
-      let isNew = false;
-
-      if (!existing) {
-        isNew = true;
-        const isHistorical = isHistoricalOnFirstSight(incoming, new Date(head.orderedAt), cutoff);
-        const [created] = await sql<EngineOrder>(
-          this.sequelize,
-          `INSERT INTO orders (external_id, status, external_status, return_status, ordered_at, paid_at, ship_by, is_historical, last_import_id)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-           RETURNING id, status, is_historical`,
-          [externalId, incoming, head.externalStatus, head.returnStatus || null, head.orderedAt, head.paidAt, head.shipBy, isHistorical, importId],
-          t,
-        );
-        order = created;
-        summary.orders.new++;
-        if (isHistorical) summary.orders.historical++;
-      } else {
-        order = { id: existing.id, status: existing.status, is_historical: existing.is_historical };
-        let nextStatus = existing.status;
-        let isHistorical = existing.is_historical;
-        if (incoming !== 'unknown' && canTransition(existing.status, incoming)) {
-          if (existing.status === 'unknown') {
-            isHistorical = isHistoricalOnFirstSight(incoming, new Date(head.orderedAt), cutoff);
-          }
-          nextStatus = incoming;
-          if (incoming === 'cancelled') summary.orders.cancelled++;
-        }
-        const shipBy = head.shipBy ? new Date(head.shipBy) : null;
-        const paidAt = head.paidAt ? new Date(head.paidAt) : null;
-        changed =
-          nextStatus !== existing.status ||
-          isHistorical !== existing.is_historical ||
-          head.externalStatus !== existing.external_status ||
-          (head.returnStatus || null) !== existing.return_status ||
-          (shipBy !== null && shipBy.getTime() !== existing.ship_by?.getTime?.()) ||
-          (paidAt !== null && paidAt.getTime() !== existing.paid_at?.getTime?.());
-        await exec(
-          this.sequelize,
-          `UPDATE orders SET status = $2, is_historical = $3, external_status = $4,
-                  return_status = COALESCE($5, return_status),
-                  ship_by = COALESCE($6, ship_by), paid_at = COALESCE($7, paid_at),
-                  last_import_id = COALESCE($8, last_import_id), updated_at = now()
-            WHERE id = $1`,
-          [existing.id, nextStatus, isHistorical, head.externalStatus, head.returnStatus || null, head.shipBy, head.paidAt, importId],
-          t,
-        );
-        order = { id: existing.id, status: nextStatus, is_historical: isHistorical };
-      }
-
-      // Linhas
-      for (const r of orderRows) {
-        const skuId = skuIds.get(skuNormFor(r))!;
-        const [line] = await sql<{ id: string; qty: number; reported_qty: number; returned_qty: number; status: string }>(
-          this.sequelize,
-          'SELECT id, qty, reported_qty, returned_qty, status FROM order_lines WHERE order_id = $1 AND sku_id = $2',
-          [order.id, skuId],
-          t,
-        );
-        if (!line) {
-          await exec(
-            this.sequelize,
-            `INSERT INTO order_lines (order_id, sku_id, qty, reported_qty, returned_qty) VALUES ($1, $2, $3, $3, $4)`,
-            [order.id, skuId, r.qty, r.returnedQty],
-            t,
-          );
-          if (!isNew) changed = true;
-          continue;
-        }
-        if (line.status === 'pending' && line.qty !== r.qty) {
-          await exec(this.sequelize, 'UPDATE order_lines SET qty = $2, reported_qty = $2 WHERE id = $1', [line.id, r.qty], t);
-          changed = true;
-        } else if (line.status === 'expanded' && line.reported_qty !== r.qty) {
-          // Pedido já expandido: não altera as peças, apenas registra para revisão manual.
-          await exec(this.sequelize, 'UPDATE order_lines SET reported_qty = $2 WHERE id = $1', [line.id, r.qty], t);
-          changed = true;
-        }
-        if (line.status === 'expanded' && r.qty !== line.qty) {
-          alert('qty_changed', `Pedido ${externalId}: quantidade mudou de ${line.qty} para ${r.qty}`);
-        }
-        if (line.returned_qty !== r.returnedQty) {
-          await exec(this.sequelize, 'UPDATE order_lines SET returned_qty = $2 WHERE id = $1', [line.id, r.returnedQty], t);
-          changed = true;
-        }
-      }
-
-      // Rastreios: acumula todos os valores vistos, nunca apaga.
-      const trackings = new Set(orderRows.map((r) => r.tracking).filter((v): v is string => !!v));
-      for (const raw of trackings) {
-        const { code, valid } = normalizeTracking(raw);
-        if (!code) continue;
-        if (!valid) alert('tracking_invalid', `Pedido ${externalId}: rastreio fora do formato (${code})`);
-        const inserted = await sql(
-          this.sequelize,
-          `INSERT INTO order_tracking_codes (order_id, code_norm, raw_value, valid_format, source)
-           VALUES ($1, $2, $3, $4, 'import')
-           ON CONFLICT (code_norm) DO NOTHING RETURNING id`,
-          [order.id, code, raw, valid],
-          t,
-        );
-        if (inserted.length > 0) {
-          if (!isNew) changed = true;
-        } else {
-          const [owner] = await sql<{ order_id: string }>(
-            this.sequelize,
-            'SELECT order_id FROM order_tracking_codes WHERE code_norm = $1',
-            [code],
-            t,
-          );
-          if (owner && owner.order_id !== order.id) {
-            alert('tracking_conflict', `Rastreio ${code} já pertence a outro pedido (visto em ${externalId})`);
-          }
-        }
-      }
-
-      // Efeitos no estoque
-      const effects = await this.engine.applyEffects(t, order, batch);
-      summary.pieces.reserved += effects.reserved;
-      summary.pieces.consumed += effects.consumed;
-      summary.pieces.released += effects.released;
-      summary.returnReviewsOpened += effects.reviewsOpened;
-      if (effects.reserved || effects.consumed || effects.released || effects.reviewsOpened) changed = true;
-
-      // Devolução: abre revisão; o estoque só volta quando o usuário confirmar o recebimento.
-      if (head.returnStatus && !order.is_historical) {
-        const opened = await this.engine.openReviewsForConsumed(t, order.id, 'return_request');
-        summary.returnReviewsOpened += opened;
-        if (opened) changed = true;
-      }
-
-      if (!isNew) {
-        if (changed) summary.orders.updated++;
-        else summary.orders.unchanged++;
-      }
-    }
+    await this.applyOrders(t, byOrder, skuIds, rules, cutoff, importId, summary, alert, batch);
 
     summary.movements = await batch.flush();
 
@@ -327,6 +178,264 @@ export class ImportService {
       await exec(this.sequelize, 'UPDATE imports SET summary = $2 WHERE id = $1', [importId, JSON.stringify(summary)], t);
     }
     return summary;
+  }
+
+  /**
+   * Pedidos, linhas, rastreios e efeitos no estoque, em lote: algumas consultas
+   * por tabela em vez de várias por pedido (cada ida ao banco custa latência).
+   */
+  private async applyOrders(
+    t: Transaction,
+    byOrder: Map<string, ImportRow[]>,
+    skuIds: Map<string, string>,
+    rules: StatusRule[],
+    cutoff: Date,
+    importId: string | null,
+    summary: ImportSummary,
+    alert: (kind: ImportAlert['kind'], message: string, n?: number) => void,
+    batch: MovementBatch,
+  ): Promise<void> {
+    const db = this.sequelize;
+    const externalIds = [...byOrder.keys()];
+
+    // ---- Pedidos ----
+    type Existing = EngineOrder & { external_id: string; ship_by: Date | null; paid_at: Date | null; external_status: string; return_status: string | null };
+    const existingRows = await sql<Existing>(
+      db,
+      `SELECT id, external_id, status, is_historical, external_status, return_status, ship_by, paid_at
+         FROM orders WHERE external_id = ANY($1::text[]) ORDER BY id FOR UPDATE`,
+      [externalIds],
+      t,
+    );
+    const existing = new Map(existingRows.map((o) => [o.external_id, o]));
+
+    const orders = new Map<string, EngineOrder>(); // por external_id
+    const isNew = new Set<string>();
+    const changed = new Set<string>();
+    const fresh: { externalId: string; status: OrderStatus; head: ImportRow; historical: boolean }[] = [];
+    const updates: { id: string; status: OrderStatus; historical: boolean; head: ImportRow }[] = [];
+
+    for (const [externalId, orderRows] of byOrder) {
+      const head = orderRows[0];
+      const mapped = mapStatus(head.externalStatus, rules);
+      if (!mapped) alert('unknown_status', head.externalStatus);
+      const incoming: OrderStatus = mapped ?? 'unknown';
+      const prev = existing.get(externalId);
+
+      if (!prev) {
+        const historical = isHistoricalOnFirstSight(incoming, new Date(head.orderedAt), cutoff);
+        fresh.push({ externalId, status: incoming, head, historical });
+        isNew.add(externalId);
+        summary.orders.new++;
+        if (historical) summary.orders.historical++;
+        continue;
+      }
+
+      let nextStatus = prev.status;
+      let historical = prev.is_historical;
+      if (incoming !== 'unknown' && canTransition(prev.status, incoming)) {
+        if (prev.status === 'unknown') historical = isHistoricalOnFirstSight(incoming, new Date(head.orderedAt), cutoff);
+        nextStatus = incoming;
+        if (incoming === 'cancelled') summary.orders.cancelled++;
+      }
+      const shipBy = head.shipBy ? new Date(head.shipBy) : null;
+      const paidAt = head.paidAt ? new Date(head.paidAt) : null;
+      if (
+        nextStatus !== prev.status ||
+        historical !== prev.is_historical ||
+        head.externalStatus !== prev.external_status ||
+        (head.returnStatus || null) !== prev.return_status ||
+        (shipBy !== null && shipBy.getTime() !== prev.ship_by?.getTime?.()) ||
+        (paidAt !== null && paidAt.getTime() !== prev.paid_at?.getTime?.())
+      ) {
+        changed.add(externalId);
+      }
+      updates.push({ id: prev.id, status: nextStatus, historical, head });
+      orders.set(externalId, { id: prev.id, status: nextStatus, is_historical: historical });
+    }
+
+    if (fresh.length) {
+      const created = await sql<EngineOrder & { external_id: string }>(
+        db,
+        `INSERT INTO orders (external_id, status, external_status, return_status, ordered_at, paid_at, ship_by, is_historical, last_import_id)
+         SELECT u.ext, u.status, u.ext_status, u.ret, u.ordered, u.paid, u.ship, u.hist, $9::uuid
+           FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::timestamptz[], $6::timestamptz[], $7::timestamptz[], $8::boolean[])
+                AS u(ext, status, ext_status, ret, ordered, paid, ship, hist)
+         RETURNING id, external_id, status, is_historical`,
+        [
+          fresh.map((f) => f.externalId),
+          fresh.map((f) => f.status),
+          fresh.map((f) => f.head.externalStatus),
+          fresh.map((f) => f.head.returnStatus || null),
+          fresh.map((f) => f.head.orderedAt),
+          fresh.map((f) => f.head.paidAt),
+          fresh.map((f) => f.head.shipBy),
+          fresh.map((f) => f.historical),
+          importId,
+        ],
+        t,
+      );
+      for (const o of created) orders.set(o.external_id, { id: o.id, status: o.status, is_historical: o.is_historical });
+    }
+
+    if (updates.length) {
+      await exec(
+        db,
+        `UPDATE orders o SET status = u.status, is_historical = u.hist, external_status = u.ext_status,
+                return_status = COALESCE(u.ret, o.return_status),
+                ship_by = COALESCE(u.ship, o.ship_by), paid_at = COALESCE(u.paid, o.paid_at),
+                last_import_id = COALESCE($8::uuid, o.last_import_id), updated_at = now()
+           FROM unnest($1::uuid[], $2::text[], $3::boolean[], $4::text[], $5::text[], $6::timestamptz[], $7::timestamptz[])
+                AS u(id, status, hist, ext_status, ret, ship, paid)
+          WHERE o.id = u.id`,
+        [
+          updates.map((u) => u.id),
+          updates.map((u) => u.status),
+          updates.map((u) => u.historical),
+          updates.map((u) => u.head.externalStatus),
+          updates.map((u) => u.head.returnStatus || null),
+          updates.map((u) => u.head.shipBy),
+          updates.map((u) => u.head.paidAt),
+          importId,
+        ],
+        t,
+      );
+    }
+    const externalOf = new Map([...orders].map(([ext, o]) => [o.id, ext]));
+    const markChanged = (orderId: string) => {
+      const ext = externalOf.get(orderId)!;
+      if (!isNew.has(ext)) changed.add(ext);
+    };
+
+    // ---- Linhas ----
+    const lineRows = await sql<{ id: string; order_id: string; sku_id: string; qty: number; reported_qty: number; returned_qty: number; status: string }>(
+      db,
+      'SELECT id, order_id, sku_id, qty, reported_qty, returned_qty, status FROM order_lines WHERE order_id = ANY($1::uuid[])',
+      [[...orders.values()].map((o) => o.id)],
+      t,
+    );
+    const lines = new Map(lineRows.map((l) => [`${l.order_id}|${l.sku_id}`, l]));
+    const newLines: { orderId: string; skuId: string; qty: number; returned: number }[] = [];
+    const lineUpdates: { id: string; qty: number; reported: number; returned: number }[] = [];
+
+    for (const [externalId, orderRows] of byOrder) {
+      const order = orders.get(externalId)!;
+      for (const r of orderRows) {
+        const skuId = skuIds.get(skuNormFor(r))!;
+        const line = lines.get(`${order.id}|${skuId}`);
+        if (!line) {
+          newLines.push({ orderId: order.id, skuId, qty: r.qty, returned: r.returnedQty });
+          markChanged(order.id);
+          continue;
+        }
+        let qty = line.qty;
+        let reported = line.reported_qty;
+        if (line.status === 'pending' && line.qty !== r.qty) {
+          qty = reported = r.qty;
+        } else if (line.status === 'expanded' && line.reported_qty !== r.qty) {
+          // Pedido já expandido: não altera as peças, apenas registra para revisão manual.
+          reported = r.qty;
+        }
+        if (line.status === 'expanded' && r.qty !== line.qty) {
+          alert('qty_changed', `Pedido ${externalId}: quantidade mudou de ${line.qty} para ${r.qty}`);
+        }
+        if (qty !== line.qty || reported !== line.reported_qty || r.returnedQty !== line.returned_qty) {
+          lineUpdates.push({ id: line.id, qty, reported, returned: r.returnedQty });
+          markChanged(order.id);
+        }
+      }
+    }
+    if (newLines.length) {
+      await exec(
+        db,
+        `INSERT INTO order_lines (order_id, sku_id, qty, reported_qty, returned_qty)
+         SELECT u.o, u.s, u.q, u.q, u.r FROM unnest($1::uuid[], $2::uuid[], $3::int[], $4::int[]) AS u(o, s, q, r)`,
+        [newLines.map((l) => l.orderId), newLines.map((l) => l.skuId), newLines.map((l) => l.qty), newLines.map((l) => l.returned)],
+        t,
+      );
+    }
+    if (lineUpdates.length) {
+      await exec(
+        db,
+        `UPDATE order_lines ol SET qty = u.q, reported_qty = u.rep, returned_qty = u.ret
+           FROM unnest($1::uuid[], $2::int[], $3::int[], $4::int[]) AS u(id, q, rep, ret)
+          WHERE ol.id = u.id`,
+        [lineUpdates.map((l) => l.id), lineUpdates.map((l) => l.qty), lineUpdates.map((l) => l.reported), lineUpdates.map((l) => l.returned)],
+        t,
+      );
+    }
+
+    // ---- Rastreios: acumula todos os valores vistos, nunca apaga ----
+    const tracks: { orderId: string; externalId: string; code: string; raw: string; valid: boolean }[] = [];
+    for (const [externalId, orderRows] of byOrder) {
+      const seen = new Set<string>();
+      for (const raw of new Set(orderRows.map((r) => r.tracking).filter((v): v is string => !!v))) {
+        const { code, valid } = normalizeTracking(raw);
+        if (!code || seen.has(code)) continue;
+        seen.add(code);
+        if (!valid) alert('tracking_invalid', `Pedido ${externalId}: rastreio fora do formato (${code})`);
+        tracks.push({ orderId: orders.get(externalId)!.id, externalId, code, raw, valid });
+      }
+    }
+    if (tracks.length) {
+      const inserted = await sql<{ order_id: string; code_norm: string }>(
+        db,
+        `INSERT INTO order_tracking_codes (order_id, code_norm, raw_value, valid_format, source)
+         SELECT u.o, u.c, u.r, u.v, 'import'
+           FROM unnest($1::uuid[], $2::text[], $3::text[], $4::boolean[]) WITH ORDINALITY AS u(o, c, r, v, ord)
+          ORDER BY u.ord
+         ON CONFLICT (code_norm) DO NOTHING
+         RETURNING order_id, code_norm`,
+        [tracks.map((x) => x.orderId), tracks.map((x) => x.code), tracks.map((x) => x.raw), tracks.map((x) => x.valid)],
+        t,
+      );
+      const insertedKeys = new Set(inserted.map((i) => `${i.order_id}|${i.code_norm}`));
+      for (const i of inserted) markChanged(i.order_id);
+      const others = tracks.filter((x) => !insertedKeys.has(`${x.orderId}|${x.code}`));
+      if (others.length) {
+        const owners = new Map(
+          (
+            await sql<{ order_id: string; code_norm: string }>(
+              db,
+              'SELECT order_id, code_norm FROM order_tracking_codes WHERE code_norm = ANY($1::text[])',
+              [[...new Set(others.map((x) => x.code))]],
+              t,
+            )
+          ).map((o) => [o.code_norm, o.order_id]),
+        );
+        for (const x of others) {
+          const owner = owners.get(x.code);
+          if (owner && owner !== x.orderId) alert('tracking_conflict', `Rastreio ${x.code} já pertence a outro pedido (visto em ${x.externalId})`);
+        }
+      }
+    }
+
+    // ---- Efeitos no estoque ----
+    const effects = await this.engine.applyEffectsMany(t, [...orders.values()], batch);
+    for (const [orderId, e] of effects) {
+      summary.pieces.reserved += e.reserved;
+      summary.pieces.consumed += e.consumed;
+      summary.pieces.released += e.released;
+      summary.returnReviewsOpened += e.reviewsOpened;
+      if (e.reserved || e.consumed || e.released || e.reviewsOpened) markChanged(orderId);
+    }
+
+    // Devolução: abre revisão; o estoque só volta quando o usuário confirmar o recebimento.
+    const returning = [...byOrder]
+      .filter(([ext, rows]) => rows[0].returnStatus && !orders.get(ext)!.is_historical)
+      .map(([ext]) => orders.get(ext)!.id);
+    if (returning.length) {
+      for (const [orderId, n] of await this.engine.openReviewsMany(t, returning, 'return_request')) {
+        summary.returnReviewsOpened += n;
+        if (n) markChanged(orderId);
+      }
+    }
+
+    for (const ext of byOrder.keys()) {
+      if (isNew.has(ext)) continue;
+      if (changed.has(ext)) summary.orders.updated++;
+      else summary.orders.unchanged++;
+    }
   }
 
   private async upsertListings(t: Transaction, rows: ImportRow[], summary: ImportSummary): Promise<Map<string, string>> {
@@ -422,15 +531,23 @@ export class ImportService {
       t,
     );
     const batch: MovementBatch = this.engine.newBatch(t, userId);
-    let count = 0;
+    const remapped: EngineOrder[] = [];
     for (const o of orders) {
       const mapped = mapStatus(o.external_status, rules);
       if (!mapped) continue;
-      const isHistorical = isHistoricalOnFirstSight(mapped, new Date(o.ordered_at), cutoff);
-      await exec(this.sequelize, 'UPDATE orders SET status = $2, is_historical = $3, updated_at = now() WHERE id = $1', [o.id, mapped, isHistorical], t);
-      await this.engine.applyEffects(t, { id: o.id, status: mapped, is_historical: isHistorical }, batch);
-      count++;
+      remapped.push({ id: o.id, status: mapped, is_historical: isHistoricalOnFirstSight(mapped, new Date(o.ordered_at), cutoff) });
     }
+    if (remapped.length) {
+      await exec(
+        this.sequelize,
+        `UPDATE orders o SET status = u.status, is_historical = u.hist, updated_at = now()
+           FROM unnest($1::uuid[], $2::text[], $3::boolean[]) AS u(id, status, hist) WHERE o.id = u.id`,
+        [remapped.map((o) => o.id), remapped.map((o) => o.status), remapped.map((o) => o.is_historical)],
+        t,
+      );
+      await this.engine.applyEffectsMany(t, remapped, batch);
+    }
+    const count = remapped.length;
     await batch.flush();
     return count;
   }
