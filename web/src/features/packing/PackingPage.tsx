@@ -6,6 +6,7 @@ import { fmtDateTime } from '../../domain/dates';
 import { last4 } from '../../domain/text';
 import { normalizeTracking } from '../../domain/tracking';
 import { ApiError, OfflineError, get, post } from '../../lib/api';
+import { stopCamera } from '../../lib/camera';
 import { useLastImport } from '../../lib/queries';
 import { feedback } from '../../lib/scanner';
 import type { OrderDetail } from '../../lib/types';
@@ -45,7 +46,11 @@ export function PackingPage() {
   const [cameraMode, setCameraMode] = useState(false);
   const [lastPacked, setLastPacked] = useState<OrderDetail | null>(null);
   const [error, setError] = useState<unknown>(null);
+  const [busy, setBusy] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+
+  // Ao sair da conferência, desliga a câmera de vez.
+  useEffect(() => stopCamera, []);
 
   // Leitor USB funciona como teclado: mantém o campo sempre focado na espera.
   useEffect(() => {
@@ -53,12 +58,17 @@ export function PackingPage() {
   });
 
   const openOrder = useCallback(async (id: string, learnCode: string | null) => {
-    const order = await get<OrderDetail>(`/orders/${id}`);
-    if (learnCode) {
-      await post(`/orders/${id}/tracking-codes`, { code: learnCode }).catch(() => undefined);
+    setBusy('Abrindo pedido…');
+    try {
+      const order = await get<OrderDetail>(`/orders/${id}`);
+      if (learnCode) {
+        await post(`/orders/${id}/tracking-codes`, { code: learnCode }).catch(() => undefined);
+      }
+      setChecked(new Set());
+      setView(order.packed_at ? { kind: 'packed', order, already: true } : { kind: 'order', order, learnCode });
+    } finally {
+      setBusy(null);
     }
-    setChecked(new Set());
-    setView(order.packed_at ? { kind: 'packed', order, already: true } : { kind: 'order', order, learnCode });
   }, []);
 
   const process = useCallback(
@@ -70,6 +80,7 @@ export function PackingPage() {
       const looksLikeOrder = /^[0-9A-Za-z]{4}$/.test(value) || /^[0-9A-Za-z]{10,}$/.test(value);
       // Ignora leituras que não sejam rastreio nem pedido.
       if (!tracking.valid && !looksLikeOrder) return;
+      setBusy('Buscando pedido…');
       try {
         const res = await get<{ matches: Match[]; unknownTracking: string | null }>(`/orders/lookup?q=${encodeURIComponent(value)}`);
         if (res.matches.length === 1) {
@@ -85,6 +96,8 @@ export function PackingPage() {
         }
       } catch (e) {
         setError(e);
+      } finally {
+        setBusy(null);
       }
     },
     [openOrder],
@@ -177,11 +190,11 @@ export function PackingPage() {
   const remaining = batch.data?.orders.filter((o) => !o.packed_at) ?? [];
 
   return (
-    <div className="mx-auto max-w-3xl space-y-4">
+    <div className="mx-auto max-w-3xl space-y-3 sm:space-y-4">
       <PageTitle subtitle="Leia a etiqueta e confira cada peça antes de fechar o pacote" actions={batch.data && <ButtonLink to={`/lotes/${batch.data.id}/folha`} variant="secondary">Folha A4</ButtonLink>}>
         Conferência {batch.data ? `— ${batch.data.name}` : ''}
       </PageTitle>
-      <p className="text-sm text-slate-600">
+      <p className="text-xs text-slate-600 sm:text-sm">
         Última importação: {lastImport.data ? fmtDateTime(lastImport.data.created_at) : 'nenhuma'}. O sistema não enxerga cancelamentos posteriores a ela.
       </p>
       {stale && <Notice tone="red">A última importação tem mais de 12 horas. Importe a planilha antes de embalar.</Notice>}
@@ -245,18 +258,18 @@ export function PackingPage() {
       )}
 
       {view.kind === 'order' && (
-        <Card>
-          <div className="flex items-baseline justify-between">
+        <Card className="!overflow-visible">
+          <div className="flex flex-wrap items-baseline justify-between gap-x-3">
             <h2 className="text-2xl font-bold">
               Pedido <span className="font-mono">...{last4(view.order.external_id)}</span>
             </h2>
-            {position(view.order.id) && <span className="text-lg text-slate-600">{position(view.order.id)}</span>}
+            {position(view.order.id) && <span className="text-base text-slate-600 sm:text-lg">{position(view.order.id)}</span>}
           </div>
-          <p className="font-mono text-sm text-slate-500">{view.order.external_id}</p>
+          <p className="break-all font-mono text-sm text-slate-500">{view.order.external_id}</p>
           {blocked ? (
             <div className="mt-4 rounded-lg border-4 border-red-700 p-4 text-center">
-              <p className="text-4xl font-black tracking-wide text-red-700">NÃO EMBALAR</p>
-              <ul className="mt-2 text-lg">
+              <p className="text-3xl font-black tracking-wide text-red-700 sm:text-4xl">NÃO EMBALAR</p>
+              <ul className="mt-2 break-words text-base sm:text-lg">
                 {view.order.blockers.map((b) => (
                   <li key={b}>{b}</li>
                 ))}
@@ -268,10 +281,12 @@ export function PackingPage() {
               <ul className="mt-3 space-y-2">
                 {activePieces.map((p, i) => (
                   <li key={p.id}>
-                    <label className={`flex cursor-pointer items-center gap-4 rounded-lg border-2 p-3 ${checked.has(p.id) ? 'border-green-700 bg-green-50' : 'border-slate-300'}`}>
+                    <label
+                      className={`flex cursor-pointer items-center gap-3 rounded-xl border-2 p-3 transition-colors sm:gap-4 ${checked.has(p.id) ? 'border-green-700 bg-green-50' : 'border-slate-300 bg-white'}`}
+                    >
                       <input
                         type="checkbox"
-                        className="h-7 w-7"
+                        className="h-7 w-7 shrink-0 accent-green-700"
                         checked={checked.has(p.id)}
                         onChange={() => {
                           const next = new Set(checked);
@@ -280,27 +295,33 @@ export function PackingPage() {
                           setChecked(next);
                         }}
                       />
-                      <span className="w-6 text-slate-400">{i + 1}</span>
-                      <span className="text-2xl font-bold uppercase">{p.color_name}</span>
-                      <span className="text-2xl font-bold">{p.size_code}</span>
-                      <span className="text-sm text-slate-500">{p.garment_type_name}</span>
-                      <span className="ml-auto flex items-center gap-2 text-lg">
+                      <span className="w-4 shrink-0 text-center text-sm text-slate-400">{i + 1}</span>
+                      <span className="min-w-0 flex-1">
+                        <span className="flex flex-wrap items-baseline gap-x-2">
+                          <span className="break-words text-xl font-bold uppercase leading-tight sm:text-2xl">{p.color_name}</span>
+                          <span className="text-xl font-bold leading-tight sm:text-2xl">{p.size_code}</span>
+                        </span>
+                        <span className="block text-sm text-slate-500">{p.garment_type_name}</span>
                         {p.print_code && (
-                          <>
+                          <span className="mt-1 block break-words text-base sm:text-lg">
                             estampa <strong>{p.print_code}</strong>
-                            {p.print_has_image && p.print_id && <PrintImage printId={p.print_id} className="h-16 w-16" />}
-                          </>
+                            {p.print_name && p.print_name !== p.print_code && <span className="text-slate-600"> — {p.print_name}</span>}
+                          </span>
                         )}
-                        {p.custom_print_note && <>sob medida: {p.custom_print_note}</>}
+                        {p.custom_print_note && <span className="mt-1 block break-words text-base sm:text-lg">sob medida: {p.custom_print_note}</span>}
                       </span>
+                      {p.print_code && p.print_has_image && p.print_id && <PrintImage printId={p.print_id} className="h-16 w-16 shrink-0 sm:h-20 sm:w-20" />}
                     </label>
                   </li>
                 ))}
               </ul>
-              <p className="mt-2 text-xs text-slate-500">Atalhos: 1–9 marcam a peça · Espaço marca todas · Enter confirma · Esc volta</p>
-              <Button className="mt-4 w-full !py-4 text-xl" disabled={!allChecked || pack.isPending} onClick={() => pack.mutate(view.order.id)}>
-                {pack.isPending ? 'Registrando…' : 'CONFERIDO E EMBALADO'}
-              </Button>
+              <p className="mt-2 hidden text-xs text-slate-500 sm:block">Atalhos: 1–9 marcam a peça · Espaço marca todas · Enter confirma · Esc volta</p>
+              {/* No celular o botão fica preso acima da barra inferior, sempre à mão. */}
+              <div className="sticky bottom-[calc(4.5rem+env(safe-area-inset-bottom))] z-10 -mx-1 mt-4 rounded-xl bg-white/90 px-1 py-1 backdrop-blur lg:bottom-4">
+                <Button className="h-auto w-full !py-4 text-lg sm:text-xl" disabled={!allChecked || pack.isPending} onClick={() => pack.mutate(view.order.id)}>
+                  {pack.isPending ? <Spinner label="Registrando…" /> : allChecked ? 'CONFERIDO E EMBALADO' : `MARQUE AS ${activePieces.length} PEÇAS`}
+                </Button>
+              </div>
             </>
           )}
           <Button variant="ghost" className="mt-3" onClick={() => setView({ kind: 'waiting' })}>
@@ -332,7 +353,7 @@ export function PackingPage() {
             Último embalado: <span className="font-mono">...{last4(lastPacked.external_id)}</span>
           </span>
           <Button variant="secondary" disabled={undo.isPending} onClick={() => undo.mutate(lastPacked.id)}>
-            Desfazer
+            {undo.isPending ? <Spinner label="Desfazendo…" /> : 'Desfazer'}
           </Button>
         </div>
       )}
@@ -355,6 +376,8 @@ export function PackingPage() {
         </Card>
       )}
 
+      {(busy || pack.isPending || undo.isPending) && <BusyOverlay label={busy ?? (pack.isPending ? 'Registrando embalagem…' : 'Desfazendo…')} />}
+
       {camera && (
         <CameraScanner
           onCode={onCameraCode}
@@ -364,6 +387,27 @@ export function PackingPage() {
           }}
         />
       )}
+    </div>
+  );
+}
+
+function Spinner({ label }: { label: string }) {
+  return (
+    <span className="inline-flex items-center gap-2">
+      <span className="h-5 w-5 animate-spin rounded-full border-2 border-current border-t-transparent" />
+      {label}
+    </span>
+  );
+}
+
+/** Retorno imediato depois de uma leitura ou ação: deixa claro que está carregando. */
+function BusyOverlay({ label }: { label: string }) {
+  return (
+    <div className="animate-fade-in fixed inset-0 z-40 grid place-items-center bg-white/60 backdrop-blur-[2px]" role="status" aria-live="polite">
+      <div className="flex flex-col items-center gap-3 rounded-2xl bg-white px-8 py-6 shadow-xl ring-1 ring-slate-200">
+        <span className="h-10 w-10 animate-spin rounded-full border-4 border-brand-100 border-t-brand-600" />
+        <span className="text-lg font-semibold text-slate-800">{label}</span>
+      </div>
     </div>
   );
 }

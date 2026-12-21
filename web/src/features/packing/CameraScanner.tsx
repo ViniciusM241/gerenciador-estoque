@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Button } from '../../components/ui';
+import { acquireCamera, pauseCamera } from '../../lib/camera';
 import { feedback, scanFrame } from '../../lib/scanner';
 
 /**
@@ -13,23 +14,20 @@ export function CameraScanner({ onCode, onClose }: { onCode: (code: string) => v
   const [hint, setHint] = useState('Aponte para o QR Code ou o código de barras da etiqueta.');
 
   useEffect(() => {
-    let stream: MediaStream | null = null;
     let stopped = false;
     let busy = false;
     const canvas = document.createElement('canvas');
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
 
     async function start() {
-      if (!navigator.mediaDevices?.getUserMedia) {
-        setError('Câmera indisponível. O site precisa estar em HTTPS.');
-        return;
-      }
+      let stream: MediaStream;
       try {
-        stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 } }, audio: false });
-      } catch {
-        setError('Não foi possível abrir a câmera. Verifique a permissão do navegador.');
+        stream = await acquireCamera();
+      } catch (e) {
+        setError(e instanceof Error && e.message.includes('HTTPS') ? e.message : 'Não foi possível abrir a câmera. Permita o acesso à câmera nos ajustes do navegador para este site.');
         return;
       }
+      if (stopped) return;
       const video = videoRef.current!;
       video.srcObject = stream;
       await video.play().catch(() => undefined);
@@ -66,7 +64,8 @@ export function CameraScanner({ onCode, onClose }: { onCode: (code: string) => v
     void start();
     return () => {
       stopped = true;
-      stream?.getTracks().forEach((t) => t.stop());
+      if (videoRef.current) videoRef.current.srcObject = null;
+      pauseCamera();
     };
   }, [onCode]);
 

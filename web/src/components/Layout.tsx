@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation, useMatches } from 'react-router';
+import { useIsFetching, useIsMutating } from '@tanstack/react-query';
 import { formatTitle, TitleContext, type RouteTitle, type TitleOverride } from '../lib/title';
 import { useAuth } from '../lib/auth';
 import { useLastImport } from '../lib/queries';
@@ -44,6 +45,29 @@ const GROUPS: { title: string; items: NavItem[] }[] = [
 
 /** Atalhos da barra inferior no celular. */
 const MOBILE: NavItem[] = [GROUPS[0].items[0], GROUPS[0].items[1], GROUPS[0].items[2], GROUPS[1].items[0]];
+
+/**
+ * Barra de progresso no topo enquanto o sistema carrega ou salva algo.
+ * Aparece após um instante, para não piscar em respostas rápidas.
+ */
+function ActivityBar() {
+  const active = useIsFetching() + useIsMutating() > 0;
+  const [show, setShow] = useState(false);
+  useEffect(() => {
+    if (!active) {
+      setShow(false);
+      return;
+    }
+    const t = setTimeout(() => setShow(true), 200);
+    return () => clearTimeout(t);
+  }, [active]);
+  if (!show) return null;
+  return (
+    <div className="no-print fixed inset-x-0 top-0 z-[60] h-1 overflow-hidden bg-brand-100" role="progressbar" aria-label="Carregando">
+      <div className="animate-progress h-full w-1/3 rounded-full bg-brand-600" />
+    </div>
+  );
+}
 
 function sameDay(a: Date, b: Date) {
   return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
@@ -152,6 +176,7 @@ export function Layout() {
 
   return (
     <div className="min-h-screen">
+      <ActivityBar />
       {/* Menu lateral (computador) */}
       <aside className="no-print fixed inset-y-0 left-0 z-30 hidden w-60 flex-col border-r border-slate-200 bg-white lg:flex">
         <div className="flex h-16 items-center px-5">
