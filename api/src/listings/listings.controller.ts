@@ -1,6 +1,6 @@
 import { Body, Controller, Delete, Get, HttpCode, Param, ParseUUIDPipe, Patch, Post, Query } from '@nestjs/common';
 import { InjectConnection } from '@nestjs/sequelize';
-import type { Sequelize } from 'sequelize';
+import type { Sequelize, Transaction } from 'sequelize';
 import { z } from 'zod';
 import { exec, lockOrdersGlobally, sql } from '../common/db.js';
 import { businessError, notFound } from '../common/errors.js';
@@ -9,6 +9,7 @@ import { ZodPipe } from '../common/zod.pipe.js';
 import { CurrentUser, type AuthUser } from '../common/user.decorator.js';
 import { OrderEngine } from '../orders/order-engine.service.js';
 import type { OrderStatus } from '../database/models/index.js';
+import type { MovementBatch } from '../stock/ledger.js';
 
 const listingConfig = z
   .object({
@@ -43,7 +44,21 @@ const compositions = z.object({
     .array(z.object({ skuId: z.string().uuid(), components: z.array(component).min(1).max(50) }))
     .min(1)
     .max(1000),
+  /**
+   * Manutenção de composição já confirmada: troca também as peças reservadas
+   * dos pedidos a enviar (ainda não embalados) que seguem a composição antiga.
+   */
+  applyToOpen: z.boolean().optional(),
 });
+
+type Comp = { garment_item_id: string; print_item_id: string | null; requires_custom_print: boolean };
+
+/** A peça ainda está como a composição antiga mandava (não foi ajustada à mão). */
+function followsComponent(p: { garment_item_id: string; print_item_id: string | null; print_status: string; custom_print_note: string | null }, c: Comp): boolean {
+  if (p.garment_item_id !== c.garment_item_id || p.custom_print_note !== null) return false;
+  if (c.print_item_id) return p.print_item_id === c.print_item_id;
+  return p.print_status === (c.requires_custom_print ? 'awaiting_customer' : 'none');
+}
 
 const skusQuery = z.object({
   status: z.enum(['pending', 'confirmed', 'all']).default('pending'),
@@ -135,6 +150,8 @@ export class ListingsController {
               s.last_published_qty,
               COALESCE(e.lines, 0) AS effect_lines, COALESCE(e.units, 0) AS effect_units,
               COALESCE(e.pending_lines, 0) AS pending_lines,
+              (SELECT count(*)::int FROM order_pieces p JOIN order_lines ol ON ol.id = p.order_line_id JOIN orders o ON o.id = ol.order_id
+                WHERE ol.sku_id = s.id AND p.state = 'reserved' AND o.status = 'to_ship' AND NOT o.is_historical) AS open_pieces,
               (SELECT COALESCE(json_agg(json_build_object(
                         'position', c.position, 'garment_item_id', c.garment_item_id,
                         'print_item_id', c.print_item_id, 'requires_custom_print', c.requires_custom_print)
@@ -176,6 +193,18 @@ export class ListingsController {
       }
 
       const skuIds = body.items.map((i) => i.skuId);
+      if (new Set(skuIds).size !== skuIds.length) businessError('SKU repetido');
+      const previous = new Map<string, Comp[]>();
+      if (body.applyToOpen) {
+        for (const c of await sql<Comp & { sku_id: string }>(
+          this.sequelize,
+          'SELECT sku_id, garment_item_id, print_item_id, requires_custom_print FROM sku_components WHERE sku_id = ANY($1::uuid[]) ORDER BY sku_id, position',
+          [skuIds],
+          t,
+        )) {
+          previous.set(c.sku_id, [...(previous.get(c.sku_id) ?? []), c]);
+        }
+      }
       for (const item of body.items) {
         await exec(this.sequelize, 'DELETE FROM sku_components WHERE sku_id = $1', [item.skuId], t);
         await exec(
@@ -211,6 +240,7 @@ export class ListingsController {
         t,
       );
       const batch = this.engine.newBatch(t, user.id);
+      const swap = body.applyToOpen ? await this.swapOpenPieces(t, body.items, previous, batch) : { updated: 0, skipped: 0 };
       let reserved = 0;
       let consumed = 0;
       if (orders.length) {
@@ -226,8 +256,78 @@ export class ListingsController {
         }
       }
       const movements = await batch.flush();
-      return { skus: skuIds.length, orders: orders.length, reserved, consumed, movements };
+      return { skus: skuIds.length, orders: orders.length, reserved, consumed, movements, openPieces: swap };
     });
+  }
+
+  /**
+   * Peças reservadas de pedidos a enviar passam para a composição nova: libera a
+   * reserva do item antigo e reserva o novo. Peças ajustadas à mão (estampa
+   * definida com o cliente, por exemplo) e SKUs que mudaram o número de peças
+   * ficam como estão.
+   */
+  private async swapOpenPieces(
+    t: Transaction,
+    items: { skuId: string; components: { garmentItemId: string; printItemId: string | null; requiresCustomPrint: boolean }[] }[],
+    previous: Map<string, Comp[]>,
+    batch: MovementBatch,
+  ): Promise<{ updated: number; skipped: number }> {
+    const pieces = await sql<{
+      id: string;
+      sku_id: string;
+      position: number;
+      garment_item_id: string;
+      print_item_id: string | null;
+      print_status: string;
+      custom_print_note: string | null;
+      finished_piece_id: string | null;
+    }>(
+      this.sequelize,
+      `SELECT p.id, ol.sku_id, p.position, p.garment_item_id, p.print_item_id, p.print_status, p.custom_print_note, p.finished_piece_id
+         FROM order_pieces p JOIN order_lines ol ON ol.id = p.order_line_id JOIN orders o ON o.id = ol.order_id
+        WHERE ol.sku_id = ANY($1::uuid[]) AND p.state = 'reserved' AND o.status = 'to_ship' AND NOT o.is_historical
+        ORDER BY p.id FOR UPDATE OF p`,
+      [items.map((i) => i.skuId)],
+      t,
+    );
+    const next = new Map(items.map((i) => [i.skuId, i.components]));
+    const changes: { id: string; garment: string; print: string | null; status: string }[] = [];
+    let skipped = 0;
+    const reason = 'Composição alterada';
+    for (const p of pieces) {
+      const old = previous.get(p.sku_id);
+      const neu = next.get(p.sku_id)!;
+      const was = old?.[p.position - 1];
+      const now = neu[p.position - 1];
+      // Peça que usa uma peça pronta já está montada: não muda com a composição.
+      if (p.finished_piece_id || !old || old.length !== neu.length || !was || !now || !followsComponent(p, was)) {
+        skipped++;
+        continue;
+      }
+      const status = now.printItemId ? 'defined' : now.requiresCustomPrint ? 'awaiting_customer' : 'none';
+      if (now.garmentItemId === p.garment_item_id && now.printItemId === p.print_item_id && status === p.print_status) continue;
+      if (now.garmentItemId !== p.garment_item_id) {
+        batch.add({ itemId: p.garment_item_id, type: 'release', deltaReserved: -1, orderPieceId: p.id, reason });
+        batch.add({ itemId: now.garmentItemId, type: 'reserve', deltaReserved: 1, orderPieceId: p.id, reason });
+      }
+      if (now.printItemId !== p.print_item_id) {
+        if (p.print_item_id) batch.add({ itemId: p.print_item_id, type: 'release', deltaReserved: -1, orderPieceId: p.id, reason });
+        if (now.printItemId) batch.add({ itemId: now.printItemId, type: 'reserve', deltaReserved: 1, orderPieceId: p.id, reason });
+      }
+      changes.push({ id: p.id, garment: now.garmentItemId, print: now.printItemId, status });
+    }
+    if (changes.length) {
+      await exec(
+        this.sequelize,
+        `UPDATE order_pieces p SET garment_item_id = u.garment, print_item_id = u.print, print_status = u.status,
+                custom_print_ready = false, updated_at = now()
+           FROM unnest($1::uuid[], $2::uuid[], $3::uuid[], $4::text[]) AS u(id, garment, print, status)
+          WHERE p.id = u.id`,
+        [changes.map((c) => c.id), changes.map((c) => c.garment), changes.map((c) => c.print), changes.map((c) => c.status)],
+        t,
+      );
+    }
+    return { updated: changes.length, skipped };
   }
 
   /** Ajustes na Shopee: grava a quantidade publicada. */

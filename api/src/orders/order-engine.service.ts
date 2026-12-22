@@ -37,6 +37,14 @@ interface PieceRow {
   garment_item_id: string;
   print_item_id: string | null;
   state: string;
+  /** Peça pronta (devolução) no lugar de camiseta + estampa: não mexe no estoque. */
+  finished_piece_id: string | null;
+}
+
+/** Itens de estoque que a peça ocupa: nenhum quando usa uma peça pronta. */
+export function stockItemsOf(p: Pick<PieceRow, 'garment_item_id' | 'print_item_id' | 'finished_piece_id'>): string[] {
+  if (p.finished_piece_id) return [];
+  return p.print_item_id ? [p.garment_item_id, p.print_item_id] : [p.garment_item_id];
 }
 
 /**
@@ -79,8 +87,7 @@ export class OrderEngine {
 
     if (cancelled.length) {
       for (const [id, n] of countBy(await this.updatePiecesMany(t, cancelled, 'reserved', 'released'), (p) => {
-        batch.add({ itemId: p.garment_item_id, type: 'release', deltaReserved: -1, orderPieceId: p.id });
-        if (p.print_item_id) batch.add({ itemId: p.print_item_id, type: 'release', deltaReserved: -1, orderPieceId: p.id });
+        for (const itemId of stockItemsOf(p)) batch.add({ itemId, type: 'release', deltaReserved: -1, orderPieceId: p.id });
       })) {
         results.get(id)!.released = n;
       }
@@ -92,8 +99,7 @@ export class OrderEngine {
       const consuming = open.filter((o) => CONSUME_STATUSES.includes(o.status)).map((o) => o.id);
       if (consuming.length) {
         for (const [id, n] of countBy(await this.updatePiecesMany(t, consuming, 'reserved', 'consumed'), (p) => {
-          batch.add({ itemId: p.garment_item_id, type: 'consume', deltaOnHand: -1, deltaReserved: -1, orderPieceId: p.id });
-          if (p.print_item_id) batch.add({ itemId: p.print_item_id, type: 'consume', deltaOnHand: -1, deltaReserved: -1, orderPieceId: p.id });
+          for (const itemId of stockItemsOf(p)) batch.add({ itemId, type: 'consume', deltaOnHand: -1, deltaReserved: -1, orderPieceId: p.id });
         })) {
           results.get(id)!.consumed = n;
         }
@@ -166,7 +172,7 @@ export class OrderEngine {
               WITH ORDINALITY AS u(line, unit, pos, garment, print, status, ord)
         ORDER BY u.ord
        ON CONFLICT (order_line_id, unit_index, position) DO NOTHING
-       RETURNING id, order_line_id, garment_item_id, print_item_id, state`,
+       RETURNING id, order_line_id, garment_item_id, print_item_id, state, finished_piece_id`,
       [lineIds, unit, pos, garment, print, status],
       t,
     );
@@ -184,10 +190,7 @@ export class OrderEngine {
   async consumeReserved(t: Transaction, orderId: string, batch: MovementBatch, reason?: string): Promise<number> {
     const pieces = await this.updatePieces(t, orderId, 'reserved', 'consumed');
     for (const p of pieces) {
-      batch.add({ itemId: p.garment_item_id, type: 'consume', deltaOnHand: -1, deltaReserved: -1, orderPieceId: p.id, reason });
-      if (p.print_item_id) {
-        batch.add({ itemId: p.print_item_id, type: 'consume', deltaOnHand: -1, deltaReserved: -1, orderPieceId: p.id, reason });
-      }
+      for (const itemId of stockItemsOf(p)) batch.add({ itemId, type: 'consume', deltaOnHand: -1, deltaReserved: -1, orderPieceId: p.id, reason });
     }
     return pieces.length;
   }
@@ -195,10 +198,7 @@ export class OrderEngine {
   async undoConsume(t: Transaction, orderId: string, batch: MovementBatch, reason?: string): Promise<number> {
     const pieces = await this.updatePieces(t, orderId, 'consumed', 'reserved');
     for (const p of pieces) {
-      batch.add({ itemId: p.garment_item_id, type: 'undo_consume', deltaOnHand: 1, deltaReserved: 1, orderPieceId: p.id, reason });
-      if (p.print_item_id) {
-        batch.add({ itemId: p.print_item_id, type: 'undo_consume', deltaOnHand: 1, deltaReserved: 1, orderPieceId: p.id, reason });
-      }
+      for (const itemId of stockItemsOf(p)) batch.add({ itemId, type: 'undo_consume', deltaOnHand: 1, deltaReserved: 1, orderPieceId: p.id, reason });
     }
     return pieces.length;
   }
@@ -206,10 +206,7 @@ export class OrderEngine {
   async releaseReserved(t: Transaction, orderId: string, batch: MovementBatch): Promise<number> {
     const pieces = await this.updatePieces(t, orderId, 'reserved', 'released');
     for (const p of pieces) {
-      batch.add({ itemId: p.garment_item_id, type: 'release', deltaReserved: -1, orderPieceId: p.id });
-      if (p.print_item_id) {
-        batch.add({ itemId: p.print_item_id, type: 'release', deltaReserved: -1, orderPieceId: p.id });
-      }
+      for (const itemId of stockItemsOf(p)) batch.add({ itemId, type: 'release', deltaReserved: -1, orderPieceId: p.id });
     }
     return pieces.length;
   }
@@ -243,7 +240,7 @@ export class OrderEngine {
       `UPDATE order_pieces p SET state = $3, updated_at = now()
          FROM order_lines l
         WHERE l.id = p.order_line_id AND l.order_id = ANY($1::uuid[]) AND p.state = $2
-        RETURNING l.order_id, p.id, p.garment_item_id, p.print_item_id, p.state`,
+        RETURNING l.order_id, p.id, p.garment_item_id, p.print_item_id, p.state, p.finished_piece_id`,
       [orderIds, from, to],
       t,
     );
@@ -255,7 +252,7 @@ export class OrderEngine {
       `UPDATE order_pieces p SET state = $3, updated_at = now()
          FROM order_lines l
         WHERE l.id = p.order_line_id AND l.order_id = $1 AND p.state = $2
-        RETURNING p.id, p.garment_item_id, p.print_item_id, p.state`,
+        RETURNING p.id, p.garment_item_id, p.print_item_id, p.state, p.finished_piece_id`,
       [orderId, from, to],
       t,
     );

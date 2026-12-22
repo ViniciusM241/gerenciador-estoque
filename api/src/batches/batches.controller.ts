@@ -101,11 +101,21 @@ export class BatchesController {
 
     const collect = new Map<string, { item_id: string; type: string; color: string; color_hex: string | null; size: string; qty: number }>();
     const stamp = new Map<string, { key: string; garment: string; print: string; qty: number; orders: Set<string> }>();
+    // Peças prontas (devolução): pegar na prateleira de peças prontas, sem coletar nem estampar.
+    const finished = new Map<string, { key: string; garment: string; print: string; qty: number; orders: Set<string> }>();
     const cards = details.map((d, i) => {
       const pieces = d.pieces.filter((p) => p.state === 'reserved' || p.state === 'consumed');
       const blockers = d.packed_at ? [] : packBlockers(d);
       if (!d.packed_at && blockers.length === 0) {
         for (const p of pieces) {
+          if (p.finished_piece_id) {
+            const fk = `${p.garment_item_id}|${p.print_item_id}`;
+            const f = finished.get(fk) ?? { key: fk, garment: `${p.color_name} ${p.size_code}`, print: p.print_code ?? '', qty: 0, orders: new Set<string>() };
+            f.qty++;
+            f.orders.add(`...${last4(d.external_id)}`);
+            finished.set(fk, f);
+            continue;
+          }
           const key = p.garment_item_id;
           const c = collect.get(key) ?? { item_id: key, type: p.garment_type_name, color: p.color_name, color_hex: p.color_hex, size: p.size_code, qty: 0 };
           c.qty++;
@@ -132,6 +142,7 @@ export class BatchesController {
           size: p.size_code,
           type: p.garment_type_name,
           print: p.print_code ?? (p.custom_print_note ? 'sob medida' : null),
+          finished: !!p.finished_piece_id,
         })),
       };
     });
@@ -141,6 +152,9 @@ export class BatchesController {
       collect: [...collect.values()].sort((a, b) => a.type.localeCompare(b.type) || a.color.localeCompare(b.color) || a.size.localeCompare(b.size)),
       stamp: [...stamp.values()]
         .map((s) => ({ ...s, orders: [...s.orders] }))
+        .sort((a, b) => a.print.localeCompare(b.print) || a.garment.localeCompare(b.garment)),
+      finished: [...finished.values()]
+        .map((f) => ({ ...f, orders: [...f.orders] }))
         .sort((a, b) => a.print.localeCompare(b.print) || a.garment.localeCompare(b.garment)),
       cards,
     };

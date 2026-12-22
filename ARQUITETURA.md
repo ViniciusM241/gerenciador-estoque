@@ -127,7 +127,7 @@ Todas as tabelas têm `id uuid` e `created_at timestamptz`, salvo indicação. D
 - **`orders`**: `external_id` único, `status` interno, `external_status`, `ordered_at`, `paid_at`, `ship_by` (pode ser nulo), `packed_at`, `packed_by`, `is_historical`
 - **`order_tracking_codes`**: `order_id`, `code_norm` único, `raw_value`, `first_seen_at`. Um pedido pode acumular códigos; nunca apague o anterior
 - **`order_lines`**: `order_id`, `sku_id`, `qty`, `returned_qty`, `status` (`pending` | `expanded`); único (`order_id`, `sku_id`)
-- **`order_pieces`**: `order_line_id`, `unit_index`, `position`, `garment_item_id`, `print_item_id`, `print_status` (`none` | `defined` | `awaiting_customer`), `custom_print_note`, `custom_print_ready`, `state` (`reserved` | `consumed` | `released` | `returned`); único (`order_line_id`, `unit_index`, `position`)
+- **`order_pieces`**: `order_line_id`, `unit_index`, `position`, `garment_item_id`, `print_item_id`, `print_status` (`none` | `defined` | `awaiting_customer`), `custom_print_note`, `custom_print_ready`, `state` (`reserved` | `consumed` | `released` | `returned`), `finished_piece_id` (peça pronta usada no lugar de camiseta + estampa); único (`order_line_id`, `unit_index`, `position`)
 - **`status_map`**: `pattern`, `match` (`exact` | `prefix`), `internal_status`
 - **`imports`**: `file_name`, `file_hash`, `summary jsonb`, `user_id`
 - **`batches`** e **`batch_orders`**: lote e pedidos com `sequence`
@@ -204,10 +204,11 @@ Leia **somente** estas colunas, localizadas pelo cabeçalho:
 
 Na implantação: contar o estoque, gravar `stock_cutoff_at` e importar em seguida.
 
+Linhas de pedidos criados antes do corte são descartadas no início da importação (nem anúncio, SKU ou cadastro nascem delas). Pedidos que já estavam no sistema continuam sendo atualizados, para que reservas antigas não fiquem presas.
+
 | Pedido visto pela primeira vez                            | Efeito                             |
 | --------------------------------------------------------- | ---------------------------------- |
-| Criado antes do corte, ainda a enviar                     | Reserva                            |
-| Criado antes do corte, já enviado, concluído ou cancelado | `is_historical = true`, sem efeito |
+| Criado antes do corte (qualquer status)                   | Ignorado: não é gravado, sem efeito |
 | Criado a partir do corte, a enviar                        | Reserva                            |
 | Criado a partir do corte, já enviado ou concluído         | Reserva e baixa                    |
 | Criado a partir do corte, já cancelado                    | Sem efeito                         |
@@ -297,7 +298,7 @@ Mudar o nome da variação pode gerar um SKU novo na planilha. Nesse caso, ele p
 - **Baixa única:** só peças `reserved` podem virar `consumed`. Embalar e depois importar "enviado" não baixa duas vezes.
 - **Personalizado:** a camiseta é reservada na importação, mesmo sem a estampa.
 - **Estampa feita com a imagem do cliente:** use `custom_print_note`, sem item de estoque, e `custom_print_ready` quando ficar pronta.
-- **Devolução ou cancelamento após embalar:** gera `return_reviews`. Camiseta lisa boa volta ao estoque liso. Camiseta estampada **não** volta como lisa: vai para `finished_pieces` ou é descartada. O reaproveitamento em novos pedidos é manual nesta versão.
+- **Devolução ou cancelamento após embalar:** gera `return_reviews`. Camiseta lisa boa volta ao estoque liso. Camiseta estampada **não** volta como lisa: vai para `finished_pieces` ou é descartada. Reaproveitamento: quando uma peça reservada de pedido a enviar (ainda não embalado) tem uma peça pronta igual disponível (mesma camiseta e mesma estampa do cadastro; sob medida não entra), o sistema **sugere** o uso no detalhe do pedido, na conferência (logo ao ler o pedido) e no relatório. O uso é sempre confirmado pelo usuário, pedido a pedido: a peça do pedido passa a apontar para a peça pronta (`order_pieces.finished_piece_id`) e as reservas da camiseta lisa e da estampa são liberadas; embalar não baixa camiseta nem estampa. Dá para desfazer enquanto não embalado. Disponível = `qty` menos as peças de pedido ligadas que não foram liberadas: pedido cancelado devolve a peça pronta à disponibilidade sem passo extra.
 
 ### Funções SQL
 

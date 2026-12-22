@@ -268,12 +268,19 @@ describe('Fase 2: importação', () => {
     expect(o.pieces.every((p: { state: string }) => p.state === 'released')).toBe(true);
   });
 
-  it('data de corte: antigo enviado é histórico; novo enviado reserva e baixa', async () => {
+  it('data de corte: pedidos anteriores são ignorados; novo enviado reserva e baixa', async () => {
     const old = row({ externalId: '2611OLD00001', externalStatus: 'Concluído', orderedAt: '2026-11-10T10:00:00-03:00' });
+    const oldToShip = row({ externalId: '2611OLD00002', externalStatus: 'A Enviar', orderedAt: '2026-11-20T10:00:00-03:00' });
     const fresh = row({ externalId: '2612NEW00001', externalStatus: 'Enviado' });
     const before = await balance(ctx.db, ids.pretoG);
-    const res = await ctx.api.post('/imports', payload([old, fresh]));
-    expect(res.body.orders.historical).toBe(1);
+    const res = await ctx.api.post('/imports', payload([old, oldToShip, fresh]));
+    expect(res.body.orders.ignored).toBe(2);
+    expect(res.body.orders.new).toBe(1);
+    const [gone] = await ctx.db.query(`SELECT count(*)::int AS n FROM orders WHERE external_id LIKE '2611OLD%'`);
+    expect((gone as { n: number }[])[0].n).toBe(0);
+    const onlyOld = await ctx.api.post('/imports', payload([old]));
+    expect(onlyOld.body.orders.ignored).toBe(1);
+    expect(onlyOld.body.movements).toBe(0);
     const after = await balance(ctx.db, ids.pretoG);
     expect(after.on_hand).toBe(before.on_hand - 1);
     expect(after.reserved).toBe(before.reserved);
@@ -313,6 +320,42 @@ describe('Fase 3: relatório', () => {
     const waitingPers = r2.waiting.find((w: { external_id: string }) => w.external_id === '2612PERS0001');
     expect(waitingPers?.missing.some((m: { itemId: string }) => m.itemId === ids.printCR) ?? false).toBe(false);
     expect(r2.buy.prints.some((p: { id: string; to_buy: number }) => p.id === ids.printCR && p.to_buy === 1)).toBe(true);
+  });
+
+  it('manutenção de composição: troca a estampa e as reservas dos pedidos a enviar', async () => {
+    const caveira = ids.printCR;
+    const p2 = await ctx.api.post('/prints', { name: 'Lobo', code: 'LB' });
+    const lobo = (await ctx.api.post('/stock-items/print', { printId: p2.body.id })).body.id as string;
+
+    await ctx.api.post('/imports', payload([
+      row({ externalId: '2612MANT0001', productRef: 'MANT', productTitle: 'Camiseta estampada', skuRaw: 'MANT-PR-G', variationName: 'Preto CR,G' }),
+    ]));
+    const [s] = (await ctx.db.query(`SELECT id FROM skus WHERE sku_norm = 'MANT-PR-G'`))[0] as { id: string }[];
+    await ctx.api.post('/skus/compositions', {
+      items: [{ skuId: s.id, components: [{ garmentItemId: ids.pretoG, printItemId: caveira, requiresCustomPrint: false }] }],
+    });
+    const before = { cr: (await balance(ctx.db, caveira)).reserved, lb: (await balance(ctx.db, lobo)).reserved };
+
+    const listed = (await ctx.api.get('/skus?status=confirmed')).body.find((x: { id: string }) => x.id === s.id);
+    expect(listed.open_pieces).toBe(1);
+
+    const res = await ctx.api.post('/skus/compositions', {
+      applyToOpen: true,
+      items: [{ skuId: s.id, components: [{ garmentItemId: ids.pretoG, printItemId: lobo, requiresCustomPrint: false }] }],
+    });
+    expect(res.status).toBe(200);
+    expect(res.body.openPieces).toEqual({ updated: 1, skipped: 0 });
+    expect((await balance(ctx.db, caveira)).reserved).toBe(before.cr - 1);
+    expect((await balance(ctx.db, lobo)).reserved).toBe(before.lb + 1);
+    const o = (await ctx.api.get(`/orders/${await orderId('2612MANT0001')}`)).body;
+    expect(o.pieces.map((p: { print_item_id: string }) => p.print_item_id)).toEqual([lobo]);
+
+    // Sem applyToOpen: só a composição muda; o pedido em aberto fica como está.
+    const res2 = await ctx.api.post('/skus/compositions', {
+      items: [{ skuId: s.id, components: [{ garmentItemId: ids.pretoG, printItemId: null, requiresCustomPrint: false }] }],
+    });
+    expect(res2.body.openPieces).toEqual({ updated: 0, skipped: 0 });
+    expect((await balance(ctx.db, lobo)).reserved).toBe(before.lb + 1);
   });
 });
 
@@ -651,6 +694,64 @@ describe('Cadastros: excluir e migrar', () => {
     expect((await ctx.api.del(`/catalog/colors/aliases/${alias.id}`)).status).toBe(200);
     const pretinho = (await catalog()).aliases.colors.find((a: { alias: string }) => a.alias === 'pretinho') as { id: string };
     expect((await ctx.api.del(`/catalog/colors/aliases/${pretinho.id}`)).status).toBe(422);
+  });
+});
+
+describe('Peças prontas (devoluções estampadas)', () => {
+  it('sugere, usa com confirmação, embala sem baixar estoque e volta ao cancelar', async () => {
+    const caveira = ids.printCR;
+    // Peça pronta fictícia: Preto G com a estampa CR (como se viesse de uma devolução).
+    const [[fp]] = (await ctx.db.query(
+      `INSERT INTO finished_pieces (garment_item_id, print_item_id, qty) VALUES ($1, $2, 1) RETURNING id`,
+      { bind: [ids.pretoG, caveira] },
+    )) as [{ id: string }[], unknown];
+
+    await ctx.api.post('/imports', payload([
+      row({ externalId: '2612REUSO001', productRef: 'REUSO', productTitle: 'Camiseta caveira', skuRaw: 'REUSO-PR-G', variationName: 'Preto CR,G' }),
+    ]));
+    const [sku] = (await ctx.db.query(`SELECT id FROM skus WHERE sku_norm = 'REUSO-PR-G'`))[0] as { id: string }[];
+    await ctx.api.post('/skus/compositions', {
+      items: [{ skuId: sku.id, components: [{ garmentItemId: ids.pretoG, printItemId: caveira, requiresCustomPrint: false }] }],
+    });
+    const id = await orderId('2612REUSO001');
+    const before = { g: await balance(ctx.db, ids.pretoG), p: await balance(ctx.db, caveira) };
+
+    // Sugestão: no pedido e no relatório. Nada muda sem confirmação.
+    let o = (await ctx.api.get(`/orders/${id}`)).body;
+    expect(o.pieces[0]).toMatchObject({ finished_available: 1, finished_piece_id: null });
+    const report = (await ctx.api.get('/report')).body;
+    expect(report.finishedSuggestions.some((x: { order_id: string }) => x.order_id === id)).toBe(true);
+
+    // Confirmação: libera a reserva da camiseta e da estampa.
+    o = (await ctx.api.post(`/order-pieces/${o.pieces[0].id}/use-finished`)).body;
+    expect(o.pieces[0].finished_piece_id).toBe(fp.id);
+    expect((await balance(ctx.db, ids.pretoG)).reserved).toBe(before.g.reserved - 1);
+    expect((await balance(ctx.db, caveira)).reserved).toBe(before.p.reserved - 1);
+    const listed = (await ctx.api.get('/finished-pieces')).body.find((f: { id: string }) => f.id === fp.id);
+    expect(listed).toMatchObject({ used: 1, available: 0 });
+    // Repetir não usa outra peça.
+    expect((await ctx.api.post(`/order-pieces/${o.pieces[0].id}/use-finished`)).status).toBe(200);
+
+    // Embalar não baixa camiseta nem estampa.
+    expect((await ctx.api.post(`/orders/${id}/pack`)).body.result).toBe('packed');
+    expect((await balance(ctx.db, ids.pretoG)).on_hand).toBe(before.g.on_hand);
+    expect((await balance(ctx.db, caveira)).on_hand).toBe(before.p.on_hand);
+    expect((await ctx.api.post(`/order-pieces/${o.pieces[0].id}/unuse-finished`)).status).toBe(422);
+    await ctx.api.post(`/orders/${id}/undo-pack`);
+
+    // Desfazer volta a reservar.
+    o = (await ctx.api.post(`/order-pieces/${o.pieces[0].id}/unuse-finished`)).body;
+    expect(o.pieces[0]).toMatchObject({ finished_piece_id: null, finished_available: 1 });
+    expect((await balance(ctx.db, ids.pretoG)).reserved).toBe(before.g.reserved);
+    expect((await balance(ctx.db, caveira)).reserved).toBe(before.p.reserved);
+
+    // Usando de novo e cancelando o pedido: a peça pronta volta a ficar disponível.
+    await ctx.api.post(`/order-pieces/${o.pieces[0].id}/use-finished`);
+    await ctx.api.post('/imports', payload([
+      row({ externalId: '2612REUSO001', productRef: 'REUSO', productTitle: 'Camiseta caveira', skuRaw: 'REUSO-PR-G', variationName: 'Preto CR,G', externalStatus: 'Cancelado' }),
+    ]));
+    expect((await balance(ctx.db, ids.pretoG)).reserved).toBe(before.g.reserved - 1);
+    expect((await ctx.api.get('/finished-pieces')).body.find((f: { id: string }) => f.id === fp.id)).toMatchObject({ used: 0, available: 1 });
   });
 });
 

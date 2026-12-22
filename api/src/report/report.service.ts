@@ -75,6 +75,7 @@ export class ReportService {
       customPrints,
       lastImport,
       settings,
+      finishedSuggestions,
     ] = await Promise.all([
       sql<{ count: number; lines: number }>(
         seq,
@@ -144,6 +145,26 @@ export class ReportService {
         seq,
         `SELECT customer_message, stock_cutoff_at FROM settings WHERE id = 1`,
       ),
+      // Peças prontas (devoluções estampadas) que servem em pedidos a enviar: só sugestão.
+      sql(
+        seq,
+        `SELECT p.id AS piece_id, o.id AS order_id, o.external_id, o.ship_by, g.label AS garment_label, pr.print_code,
+                f.available
+           FROM order_pieces p
+           JOIN order_lines ol ON ol.id = p.order_line_id
+           JOIN orders o ON o.id = ol.order_id
+           JOIN v_stock_items g ON g.id = p.garment_item_id
+           JOIN v_stock_items pr ON pr.id = p.print_item_id
+           JOIN LATERAL (
+             SELECT sum(v.available)::int AS available FROM v_finished_pieces v
+              WHERE v.garment_item_id = p.garment_item_id AND v.print_item_id = p.print_item_id
+                AND v.custom_print_note IS NULL AND v.available > 0
+           ) f ON f.available > 0
+          WHERE p.state = 'reserved' AND p.finished_piece_id IS NULL AND p.custom_print_note IS NULL
+            AND o.packed_at IS NULL AND o.status IN ('unpaid', 'to_ship') AND NOT o.is_historical
+          ORDER BY o.ship_by NULLS LAST, o.ordered_at, o.external_id, p.unit_index, p.position
+          LIMIT 200`,
+      ),
     ]);
 
     const { ready, waiting } = await this.readiness();
@@ -163,6 +184,7 @@ export class ReportService {
         invalidTracking,
       },
       customer,
+      finishedSuggestions,
       buy: {
         incomplete: pendingSkus[0].lines > 0,
         garments: buyItems.filter((i) => i.kind === 'garment'),
@@ -213,7 +235,8 @@ export class ReportService {
       if (blockers.length > 0 || ps.length === 0) continue;
       const needs = new Map<string, number>();
       // Só camisetas: estampa zerada ou negativa não manda o pedido para "aguardando reposição".
-      for (const p of ps) needs.set(p.garment_item_id, (needs.get(p.garment_item_id) ?? 0) + 1);
+      // Peça pronta (devolução) já existe: não precisa de camiseta lisa.
+      for (const p of ps) if (!p.finished_piece_id) needs.set(p.garment_item_id, (needs.get(p.garment_item_id) ?? 0) + 1);
       summaries.set(c.id, summarizePieces(ps));
       eligible.push({
         id: c.id,
@@ -251,6 +274,7 @@ function summarizePieces(pieces: PieceView[]) {
     size: p.size_code,
     type: p.garment_type_name,
     print: p.print_code ?? (p.custom_print_note ? 'sob medida' : null),
+    finished: !!p.finished_piece_id,
   }));
 }
 

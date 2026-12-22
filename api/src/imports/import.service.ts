@@ -26,7 +26,8 @@ export interface ImportSummary {
   dryRun: boolean;
   importId: string | null;
   totals: { orders: number; lines: number; skus: number; units: number };
-  orders: { new: number; updated: number; unchanged: number; cancelled: number; historical: number };
+  /** `ignored`: pedidos criados antes da data de corte, descartados sem gravar nada. */
+  orders: { new: number; updated: number; unchanged: number; cancelled: number; historical: number; ignored: number };
   listings: { new: number; unconfigured: number };
   skus: { new: number; pendingInEffect: number };
   pendingLines: number;
@@ -100,7 +101,23 @@ export class ImportService {
     const cutoff = new Date(settings.stock_cutoff_at);
     const rules = await sql<StatusRule>(this.sequelize, 'SELECT pattern, match, internal_status FROM status_map', [], t);
 
-    const rows = mergeDuplicateLines(payload.rows);
+    // Pedido criado antes do corte e ainda não importado: ignorado por inteiro
+    // (sem pedido, anúncio, cadastro ou reserva). Os já importados seguem
+    // atualizando, para não deixar reservas presas.
+    const allIds = [...new Set(payload.rows.map((r) => r.externalId))];
+    const known = new Set(
+      (await sql<{ external_id: string }>(this.sequelize, 'SELECT external_id FROM orders WHERE external_id = ANY($1::text[])', [allIds], t)).map(
+        (o) => o.external_id,
+      ),
+    );
+    const ignoredIds = new Set<string>();
+    const kept = payload.rows.filter((r) => {
+      if (known.has(r.externalId) || new Date(r.orderedAt).getTime() >= cutoff.getTime()) return true;
+      ignoredIds.add(r.externalId);
+      return false;
+    });
+
+    const rows = mergeDuplicateLines(kept);
     const byOrder = new Map<string, ImportRow[]>();
     for (const r of rows) {
       const list = byOrder.get(r.externalId) ?? [];
@@ -125,7 +142,7 @@ export class ImportService {
         skus: new Set(rows.map(skuNormFor)).size,
         units: rows.reduce((s, r) => s + r.qty, 0),
       },
-      orders: { new: 0, updated: 0, unchanged: 0, cancelled: 0, historical: 0 },
+      orders: { new: 0, updated: 0, unchanged: 0, cancelled: 0, historical: 0, ignored: ignoredIds.size },
       listings: { new: 0, unconfigured: 0 },
       skus: { new: 0, pendingInEffect: 0 },
       pendingLines: 0,
@@ -147,17 +164,19 @@ export class ImportService {
       importId = imp.id;
     }
 
-    const listingIds = await this.upsertListings(t, rows, summary);
-    const skuIds = await this.upsertSkus(t, rows, listingIds, summary, alert);
-    // Cadastros e composições vêm da própria planilha, antes dos pedidos: assim
-    // os pedidos desta importação já reservam as peças.
-    summary.setup = await syncCatalog(this.sequelize, t, rows, listingIds, skuIds, skuNormFor, payload.options);
-    summary.listings.unconfigured = summary.setup.listings.filter((l) => !l.printMode).length;
+    if (rows.length) {
+      const listingIds = await this.upsertListings(t, rows, summary);
+      const skuIds = await this.upsertSkus(t, rows, listingIds, summary, alert);
+      // Cadastros e composições vêm da própria planilha, antes dos pedidos: assim
+      // os pedidos desta importação já reservam as peças.
+      summary.setup = await syncCatalog(this.sequelize, t, rows, listingIds, skuIds, skuNormFor, payload.options);
+      summary.listings.unconfigured = summary.setup.listings.filter((l) => !l.printMode).length;
 
-    const batch = this.engine.newBatch(t, userId);
-    await this.applyOrders(t, byOrder, skuIds, rules, cutoff, importId, summary, alert, batch);
+      const batch = this.engine.newBatch(t, userId);
+      await this.applyOrders(t, byOrder, skuIds, rules, cutoff, importId, summary, alert, batch);
 
-    summary.movements = await batch.flush();
+      summary.movements = await batch.flush();
+    }
 
     const [pending] = await sql<{ lines: string; skus: string }>(
       this.sequelize,

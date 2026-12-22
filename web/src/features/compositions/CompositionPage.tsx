@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Badge, Button, ButtonLink, Card, Empty, ErrorBox, Field, Input, Loading, Modal, Notice, PageTitle, Select, Table, Td, useInvalidateStock } from '../../components/ui';
+import { Badge, Button, ButtonLink, Card, Empty, ErrorBox, Field, Input, Loading, Modal, Notice, PageTitle, Select, Table, Tabs, Td, useInvalidateStock } from '../../components/ui';
 import { suggestPiecesPerUnit } from '../../domain/listing';
 import { normCode, normText } from '../../domain/text';
 import { ISSUE_LABELS, parseVariation, type Issue, type ParseResult } from '../../domain/variation';
@@ -14,6 +14,19 @@ interface Component {
   printItemId: string | null;
   requiresCustomPrint: boolean;
 }
+
+/** Resposta de POST /skus/compositions. */
+interface ConfirmResult {
+  skus: number;
+  reserved: number;
+  openPieces: { updated: number; skipped: number };
+}
+
+const fromRow = (c: SkuRow['components'][number]): Component => ({
+  garmentItemId: c.garment_item_id,
+  printItemId: c.print_item_id,
+  requiresCustomPrint: c.requires_custom_print,
+});
 
 interface Suggestion {
   sku: SkuRow;
@@ -77,7 +90,27 @@ function suggest(listing: Listing, sku: SkuRow, catalog: Catalog): Suggestion {
   return { sku, parse, components, missingCombos, missingPrintItems };
 }
 
+type View = 'pending' | 'confirmed';
+
 export function CompositionPage() {
+  const [view, setView] = useState<View>('pending');
+  return (
+    <div className="space-y-5">
+      <PageTitle>Composição dos SKUs</PageTitle>
+      <Tabs<View>
+        tabs={[
+          { value: 'pending', label: 'Pendências' },
+          { value: 'confirmed', label: 'Composições confirmadas' },
+        ]}
+        value={view}
+        onChange={setView}
+      />
+      {view === 'pending' ? <PendingView /> : <ConfirmedView />}
+    </div>
+  );
+}
+
+function PendingView() {
   const catalog = useCatalog();
   const listings = useQuery({ queryKey: ['listings'], queryFn: () => get<Listing[]>('/listings') });
   const skus = useQuery({ queryKey: ['skus', 'pending'], queryFn: () => get<SkuRow[]>('/skus?status=pending') });
@@ -125,18 +158,12 @@ export function CompositionPage() {
 
   return (
     <div className="space-y-5">
-      <PageTitle
-        actions={
-          <label className="flex items-center gap-2 text-sm">
-            <input type="checkbox" checked={showAll} onChange={(e) => setShowAll(e.target.checked)} /> Mostrar anúncios não configurados sem pendência
-          </label>
-        }
-      >
-        Composição dos SKUs
-      </PageTitle>
+      <label className="flex items-center gap-2 text-sm">
+        <input type="checkbox" checked={showAll} onChange={(e) => setShowAll(e.target.checked)} /> Mostrar anúncios não configurados sem pendência
+      </label>
       <Notice tone="blue">
         A importação diária já cadastra o que falta e confirma as composições sem ambiguidade. Aqui ficam só as exceções: anúncios sem
-        configuração e SKUs que a leitura não resolveu. Pedidos já expandidos não mudam se a composição for alterada depois.
+        configuração e SKUs que a leitura não resolveu. Para trocar a estampa de uma composição já confirmada, use a aba Composições confirmadas.
       </Notice>
 
       {issues.length > 0 && <IssuesCard issues={issues} catalog={catalog.data!} onDismiss={dismiss} />}
@@ -541,8 +568,24 @@ function manualFromParse(listing: Listing, s: Suggestion, catalog: Catalog): Com
   });
 }
 
-function ManualComposition({ listing, sku, initial, catalog, onClose }: { listing: Listing; sku: SkuRow; initial: Component[]; catalog: Catalog; onClose: () => void }) {
+function ManualComposition({
+  listing,
+  sku,
+  initial,
+  catalog,
+  onClose,
+  onDone,
+}: {
+  listing: Listing;
+  sku: SkuRow;
+  initial: Component[];
+  catalog: Catalog;
+  onClose: () => void;
+  onDone?: (r: ConfirmResult) => void;
+}) {
   const invalidate = useInvalidateStock();
+  const maintenance = sku.composition_status === 'confirmed';
+  const [applyToOpen, setApplyToOpen] = useState(true);
   type Row = { typeId: string; colorId: string; sizeId: string; print: string };
   const toRow = (c: Component): Row => {
     const g = catalog.items.find((i) => i.id === c.garmentItemId)!;
@@ -556,7 +599,8 @@ function ManualComposition({ listing, sku, initial, catalog, onClose }: { listin
   );
   const save = useMutation({
     mutationFn: () =>
-      post('/skus/compositions', {
+      post<ConfirmResult>('/skus/compositions', {
+        ...(maintenance ? { applyToOpen } : {}),
         items: [
           {
             skuId: sku.id,
@@ -568,8 +612,9 @@ function ManualComposition({ listing, sku, initial, catalog, onClose }: { listin
           },
         ],
       }),
-    onSuccess: async () => {
+    onSuccess: async (r) => {
       await invalidate();
+      onDone?.(r);
       onClose();
     },
   });
@@ -577,7 +622,7 @@ function ManualComposition({ listing, sku, initial, catalog, onClose }: { listin
   const colors = [...catalog.colors].filter((c) => c.active).sort((a, b) => normText(a.name).localeCompare(normText(b.name)));
 
   return (
-    <Modal title={`Composição manual — ${sku.variation_name}`} onClose={onClose}>
+    <Modal title={`${maintenance ? 'Editar composição' : 'Composição manual'} — ${sku.variation_name}`} onClose={onClose}>
       <div className="space-y-3">
         {rows.map((r, i) => (
           <div key={i} className="grid grid-cols-2 gap-2 rounded border border-slate-200 p-2 sm:grid-cols-5">
@@ -630,13 +675,14 @@ function ManualComposition({ listing, sku, initial, catalog, onClose }: { listin
             O anúncio está configurado com {listing.pieces_per_unit} peça(s) por unidade; esta composição tem {rows.length}.
           </Notice>
         )}
+        {maintenance && <OpenOrdersOption openPieces={sku.open_pieces} checked={applyToOpen} onChange={setApplyToOpen} />}
         <ErrorBox error={save.error} />
         <div className="flex justify-end gap-2">
           <Button variant="secondary" onClick={onClose}>
             Cancelar
           </Button>
           <Button disabled={rows.length === 0 || resolved.some((x) => !x) || save.isPending} onClick={() => save.mutate()}>
-            Confirmar composição
+            {save.isPending ? 'Salvando…' : maintenance ? 'Salvar composição' : 'Confirmar composição'}
           </Button>
         </div>
       </div>
@@ -684,6 +730,241 @@ function PrintCodesModal({ listing, catalog, onClose }: { listing: Listing; cata
         </Button>
       </div>
       <ErrorBox error={add.error || remove.error} />
+    </Modal>
+  );
+}
+
+function OpenOrdersOption({ openPieces, checked, onChange }: { openPieces: number; checked: boolean; onChange: (v: boolean) => void }) {
+  if (openPieces === 0) {
+    return <p className="text-xs text-slate-500">Nenhuma peça reservada em pedidos a enviar: vale para os próximos pedidos.</p>;
+  }
+  return (
+    <label className="flex items-start gap-2 rounded-lg bg-slate-50 p-2 text-sm ring-1 ring-inset ring-slate-200">
+      <input type="checkbox" className="mt-0.5" checked={checked} onChange={(e) => onChange(e.target.checked)} />
+      <span>
+        Trocar também nos pedidos a enviar ainda não embalados ({openPieces} peça(s) reservadas)
+        <span className="block text-xs text-slate-500">
+          A reserva passa do item antigo para o novo. Peças ajustadas à mão (estampa definida com o cliente) ficam como estão.
+        </span>
+      </span>
+    </label>
+  );
+}
+
+function resultText(r: ConfirmResult) {
+  const parts = [`${r.skus} SKU(s) atualizados`];
+  if (r.openPieces.updated) parts.push(`${r.openPieces.updated} peça(s) trocadas em pedidos a enviar`);
+  if (r.openPieces.skipped) parts.push(`${r.openPieces.skipped} peça(s) mantidas (ajustadas à mão ou com outro número de peças)`);
+  return parts.join(' · ');
+}
+
+/** Manutenção das composições já confirmadas: editar um SKU ou trocar uma estampa em todo o anúncio. */
+function ConfirmedView() {
+  const catalog = useCatalog();
+  const listings = useQuery({ queryKey: ['listings'], queryFn: () => get<Listing[]>('/listings') });
+  const skus = useQuery({ queryKey: ['skus', 'confirmed'], queryFn: () => get<SkuRow[]>('/skus?status=confirmed') });
+  const [q, setQ] = useState('');
+  const [printFilter, setPrintFilter] = useState('');
+  const [edit, setEdit] = useState<{ listing: Listing; sku: SkuRow } | null>(null);
+  const [swap, setSwap] = useState<{ listing: Listing; skus: SkuRow[] } | null>(null);
+  const [done, setDone] = useState<string | null>(null);
+
+  const groups = useMemo(() => {
+    if (!listings.data || !skus.data) return [];
+    const term = normText(q);
+    return listings.data
+      .map((listing) => ({
+        listing,
+        skus: skus.data.filter(
+          (s) =>
+            s.listing_id === listing.id &&
+            (!printFilter || s.components.some((c) => c.print_item_id === printFilter)) &&
+            (!term || normText(`${listing.title} ${s.variation_name} ${s.sku_raw}`).includes(term)),
+        ),
+      }))
+      .filter((g) => g.skus.length > 0);
+  }, [listings.data, skus.data, q, printFilter]);
+
+  if (catalog.isLoading || listings.isLoading || skus.isLoading) return <Loading />;
+  const error = catalog.error || listings.error || skus.error;
+  if (error) return <ErrorBox error={error} />;
+  const cat = catalog.data!;
+  const printItems = printItemOptions(cat);
+  const label = (c: Component) => componentLabel(c, cat);
+  const shown = groups.slice(0, 30);
+
+  return (
+    <div className="space-y-5">
+      <Notice tone="blue">
+        Troque estampas ou peças de composições já confirmadas. A mudança vale para os próximos pedidos e, se marcado, também para os pedidos a
+        enviar que ainda não foram embalados.
+      </Notice>
+      {done && <Notice tone="green">{done}</Notice>}
+      <div className="flex flex-wrap gap-2">
+        <Input className="min-w-0 flex-1 sm:max-w-sm" placeholder="Buscar anúncio, variação ou SKU" value={q} onChange={(e) => setQ(e.target.value)} />
+        <Select value={printFilter} onChange={(e) => setPrintFilter(e.target.value)} aria-label="Filtrar por estampa">
+          <option value="">Todas as estampas</option>
+          {printItems.map((p) => (
+            <option key={p.id} value={p.id}>
+              {p.label}
+            </option>
+          ))}
+        </Select>
+      </div>
+
+      {groups.length === 0 && (
+        <Card>
+          <Empty>Nenhuma composição confirmada com esse filtro.</Empty>
+        </Card>
+      )}
+
+      {shown.map(({ listing, skus: list }) => (
+        <Card
+          key={listing.id}
+          title={listing.title}
+          count={list.length}
+          actions={
+            <Button variant="secondary" onClick={() => setSwap({ listing, skus: list })}>
+              Trocar estampa
+            </Button>
+          }
+        >
+          <div className="divide-y divide-slate-100">
+            {list.map((s) => (
+              <div key={s.id} className="flex flex-wrap items-center gap-x-4 gap-y-1 py-2 text-sm">
+                <div className="min-w-0 flex-1">
+                  <code className="break-all rounded bg-slate-100 px-1">{s.variation_name}</code>
+                  <div className="text-xs text-slate-500">{s.sku_raw}</div>
+                </div>
+                <div className="min-w-0 flex-[2] text-slate-700">{s.components.map((c) => label(fromRow(c))).join(' · ')}</div>
+                {s.open_pieces > 0 && <Badge tone="amber">{s.open_pieces} peça(s) a enviar</Badge>}
+                <Button variant="ghost" onClick={() => setEdit({ listing, sku: s })}>
+                  Editar
+                </Button>
+              </div>
+            ))}
+          </div>
+        </Card>
+      ))}
+      {groups.length > shown.length && (
+        <p className="text-sm text-slate-500">Mostrando 30 de {groups.length} anúncios. Use a busca para encontrar os demais.</p>
+      )}
+
+      {edit && (
+        <ManualComposition
+          listing={edit.listing}
+          sku={edit.sku}
+          initial={edit.sku.components.map(fromRow)}
+          catalog={cat}
+          onClose={() => setEdit(null)}
+          onDone={(r) => setDone(resultText(r))}
+        />
+      )}
+      {swap && <PrintSwapModal listing={swap.listing} skus={swap.skus} catalog={cat} onClose={() => setSwap(null)} onDone={(r) => setDone(resultText(r))} />}
+    </div>
+  );
+}
+
+function printItemOptions(catalog: Catalog) {
+  return catalog.items
+    .filter((i) => i.kind === 'print')
+    .map((i) => {
+      const p = catalog.prints.find((x) => x.id === i.print_id);
+      return { id: i.id, label: p ? `${p.code} — ${p.name}` : i.id };
+    })
+    .sort((a, b) => a.label.localeCompare(b.label));
+}
+
+/** Troca uma estampa por outra em todas as composições (listadas) de um anúncio. */
+function PrintSwapModal({
+  listing,
+  skus,
+  catalog,
+  onClose,
+  onDone,
+}: {
+  listing: Listing;
+  skus: SkuRow[];
+  catalog: Catalog;
+  onClose: () => void;
+  onDone: (r: ConfirmResult) => void;
+}) {
+  const invalidate = useInvalidateStock();
+  const options = printItemOptions(catalog);
+  const used = options.filter((o) => skus.some((s) => s.components.some((c) => c.print_item_id === o.id)));
+  const [from, setFrom] = useState(used[0]?.id ?? '');
+  const [to, setTo] = useState('');
+  const [applyToOpen, setApplyToOpen] = useState(true);
+  const affected = skus.filter((s) => s.components.some((c) => c.print_item_id === from));
+  const openPieces = affected.reduce((n, s) => n + s.open_pieces, 0);
+  const target = to === 'plain' ? null : to;
+
+  const save = useMutation({
+    mutationFn: () =>
+      post<ConfirmResult>('/skus/compositions', {
+        applyToOpen,
+        items: affected.map((s) => ({
+          skuId: s.id,
+          components: s.components.map((c) => (c.print_item_id === from ? { ...fromRow(c), printItemId: target } : fromRow(c))),
+        })),
+      }),
+    onSuccess: async (r) => {
+      await invalidate();
+      onDone(r);
+      onClose();
+    },
+  });
+
+  return (
+    <Modal title={`Trocar estampa — ${listing.title}`} onClose={onClose}>
+      <div className="space-y-3">
+        {used.length === 0 ? (
+          <Notice>Nenhuma composição deste anúncio usa estampa.</Notice>
+        ) : (
+          <>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field label="Trocar a estampa">
+                <Select value={from} onChange={(e) => setFrom(e.target.value)}>
+                  {used.map((o) => (
+                    <option key={o.id} value={o.id}>
+                      {o.label}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+              <Field label="Por">
+                <Select value={to} onChange={(e) => setTo(e.target.value)}>
+                  <option value="">Selecione…</option>
+                  <option value="plain">Lisa (sem estampa)</option>
+                  {options
+                    .filter((o) => o.id !== from)
+                    .map((o) => (
+                      <option key={o.id} value={o.id}>
+                        {o.label}
+                      </option>
+                    ))}
+                </Select>
+              </Field>
+            </div>
+            <p className="text-sm text-slate-600">
+              {affected.length} variação(ões) deste anúncio usam essa estampa
+              {affected.length > 0 && (
+                <span className="block text-xs text-slate-500">{affected.map((s) => s.variation_name).join(' · ')}</span>
+              )}
+            </p>
+            <OpenOrdersOption openPieces={openPieces} checked={applyToOpen} onChange={setApplyToOpen} />
+          </>
+        )}
+        <ErrorBox error={save.error} />
+        <div className="flex justify-end gap-2">
+          <Button variant="secondary" onClick={onClose}>
+            Cancelar
+          </Button>
+          <Button disabled={!from || !to || affected.length === 0 || save.isPending} onClick={() => save.mutate()}>
+            {save.isPending ? 'Trocando…' : `Trocar em ${affected.length} variação(ões)`}
+          </Button>
+        </div>
+      </div>
     </Modal>
   );
 }

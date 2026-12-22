@@ -150,6 +150,7 @@ export function ImportPage() {
           <p>
             Uma importação por dia: exporte o relatório <strong>Todos</strong> do mês (na virada do mês, reimporte também o mês anterior).
           </p>
+          <p>Pedidos criados antes da data de corte (Configurações) são ignorados.</p>
           <p>
             Ela atualiza os pedidos, cadastra cores, tamanhos, estampas e combinações novas, configura os anúncios novos e confirma as composições sem ambiguidade, já
             reservando o estoque.
@@ -344,12 +345,17 @@ function SummaryView({ s }: { s: ImportSummary }) {
         <Stat label="Pendências (linhas)" value={s.pendingLines} />
       </div>
       <div className="grid grid-cols-2 gap-3 text-sm sm:grid-cols-5">
-        <Stat label="Históricos (sem efeito)" value={s.orders.historical} />
+        <Stat label="Ignorados (antes do corte)" value={s.orders.ignored ?? 0} />
         <Stat label="Peças reservadas" value={s.pieces.reserved} />
         <Stat label="Peças baixadas" value={s.pieces.consumed} />
         <Stat label="Peças liberadas" value={s.pieces.released} />
         <Stat label="Movimentações" value={s.movements} />
       </div>
+      {(s.orders.ignored ?? 0) > 0 && (
+        <Notice tone="blue">
+          {s.orders.ignored} pedido(s) criados antes da data de corte foram ignorados: não entram no sistema nem mexem no estoque.
+        </Notice>
+      )}
       <p className="text-sm text-slate-600">
         Anúncios novos: {s.listings.new} · a configurar: {s.listings.unconfigured} · SKUs novos: {s.skus.new} · SKUs pendentes com efeito:{' '}
         {s.skus.pendingInEffect} · revisões de devolução abertas: {s.returnReviewsOpened}

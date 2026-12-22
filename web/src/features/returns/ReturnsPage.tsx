@@ -25,6 +25,8 @@ interface Finished {
   print_code: string | null;
   custom_print_note: string | null;
   qty: number;
+  used: number;
+  available: number;
   created_at: string;
 }
 
@@ -113,18 +115,18 @@ export function ReturnsPage() {
       )}
       <Card title="Peças prontas (estampadas que retornaram)" count={finished.data?.length}>
         {finished.data?.length ? (
-          <Table head={['Camiseta', 'Estampa', 'Qtd', 'Desde']}>
+          <Table head={['Camiseta', 'Estampa', 'Situação', 'Desde']}>
             {finished.data.map((f) => (
               <tr key={f.id}>
                 <Td>{f.garment_label}</Td>
                 <Td>{f.print_code ?? f.custom_print_note}</Td>
-                <Td>{f.qty}</Td>
+                <Td>{f.available > 0 ? <Badge tone="green">Disponível</Badge> : <Badge>Usada em pedido</Badge>}</Td>
                 <Td>{fmtDateTime(f.created_at)}</Td>
               </tr>
             ))}
           </Table>
         ) : (
-          <Empty>Nenhuma. O reaproveitamento em novos pedidos é manual nesta versão.</Empty>
+          <Empty>Nenhuma peça pronta.</Empty>
         )}
       </Card>
     </div>

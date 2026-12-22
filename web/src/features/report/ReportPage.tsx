@@ -47,6 +47,7 @@ interface Report {
     invalidTracking: { order_id: string; external_id: string; code_norm: string }[];
   };
   customer: { piece_id: string; order_id: string; external_id: string; ship_by: string | null; color_name: string; size_code: string; garment_type_name: string; variation_name: string }[];
+  finishedSuggestions: FinishedSuggestion[];
   buy: {
     incomplete: boolean;
     garments: BuyRow[];
@@ -186,6 +187,8 @@ export function ReportPage() {
           </Table>
         )}
       </Card>
+
+      {r.finishedSuggestions.length > 0 && <FinishedSuggestionsCard rows={r.finishedSuggestions} />}
 
       {/* 3. Comprar */}
       <Card
@@ -447,6 +450,51 @@ function ReadyBlock({ withTracking, withoutTracking }: { withTracking: ReadyOrde
           </ul>
         </>
       )}
+    </Card>
+  );
+}
+
+interface FinishedSuggestion {
+  piece_id: string;
+  order_id: string;
+  external_id: string;
+  ship_by: string | null;
+  garment_label: string;
+  print_code: string;
+  available: number;
+}
+
+/** Peças prontas (devoluções estampadas) que servem em pedidos a enviar. Uso confirmado pedido a pedido. */
+function FinishedSuggestionsCard({ rows }: { rows: FinishedSuggestion[] }) {
+  const invalidate = useInvalidateStock();
+  const use = useMutation({ mutationFn: (pieceId: string) => post(`/order-pieces/${pieceId}/use-finished`), onSuccess: invalidate });
+  return (
+    <Card icon="checkCircle" title="Peças prontas de devolução que servem em pedidos" count={rows.length}>
+      <p className="mb-3 text-sm text-slate-600">
+        Mesma cor, tamanho e estampa. Usar a peça pronta libera a camiseta lisa e a estampa reservadas (e reduz a compra). Confirme pedido a pedido.
+      </p>
+      <ErrorBox error={use.error} />
+      <Table head={['Pedido', 'Peça', 'Prazo', 'Prontas', '']}>
+        {rows.map((x) => (
+          <tr key={x.piece_id}>
+            <Td>
+              <Link className="font-mono underline" to={`/pedidos/${x.order_id}`}>
+                {x.external_id}
+              </Link>
+            </Td>
+            <Td>
+              {x.garment_label} <span className="text-slate-500">estampa</span> <strong>{x.print_code}</strong>
+            </Td>
+            <Td>{fmtDay(x.ship_by)}</Td>
+            <Td>{x.available}</Td>
+            <Td className="text-right">
+              <Button variant="secondary" disabled={use.isPending} onClick={() => use.mutate(x.piece_id)}>
+                {use.isPending && use.variables === x.piece_id ? 'Usando…' : 'Usar peça pronta'}
+              </Button>
+            </Td>
+          </tr>
+        ))}
+      </Table>
     </Card>
   );
 }

@@ -115,8 +115,8 @@ export class ReturnsController {
   finished() {
     return sql(
       this.sequelize,
-      `SELECT f.id, g.label AS garment_label, pr.print_code, f.custom_print_note, f.qty, f.created_at
-         FROM finished_pieces f
+      `SELECT f.id, g.label AS garment_label, pr.print_code, f.custom_print_note, f.qty, f.used, f.available, f.created_at
+         FROM v_finished_pieces f
          JOIN v_stock_items g ON g.id = f.garment_item_id
          LEFT JOIN v_stock_items pr ON pr.id = f.print_item_id
         ORDER BY f.created_at DESC`,

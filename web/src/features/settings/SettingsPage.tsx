@@ -41,8 +41,8 @@ export function SettingsPage() {
       <ErrorBox error={save.error} />
       <Card title="Data de corte do estoque">
         <Notice tone="blue">
-          Na implantação: conte o estoque, grave a data de corte e importe em seguida. Pedidos criados antes do corte e já enviados, concluídos ou
-          cancelados são históricos (sem efeito no estoque).
+          Na implantação: conte o estoque, grave a data de corte e importe em seguida. Pedidos criados antes do corte são ignorados
+          na importação: não entram no sistema nem mexem no estoque.
         </Notice>
         <div className="mt-3 flex flex-wrap items-end gap-2">
           <Field label="Data e hora (horário de Brasília)">

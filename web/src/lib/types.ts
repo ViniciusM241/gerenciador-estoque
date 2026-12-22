@@ -96,6 +96,8 @@ export interface SkuRow {
   effect_lines: number;
   effect_units: number;
   pending_lines: number;
+  /** Peças reservadas em pedidos a enviar (ainda não embalados). */
+  open_pieces: number;
   components: { position: number; garment_item_id: string; print_item_id: string | null; requires_custom_print: boolean }[];
 }
 
@@ -118,6 +120,10 @@ export interface PieceView {
   custom_print_note: string | null;
   custom_print_ready: boolean;
   state: 'reserved' | 'consumed' | 'released' | 'returned';
+  /** Peça pronta (devolução) usada no lugar de camiseta + estampa. */
+  finished_piece_id: string | null;
+  /** Peças prontas iguais disponíveis para esta peça. */
+  finished_available: number;
 }
 export interface OrderDetail {
   id: string;
@@ -142,7 +148,7 @@ export interface ImportSummary {
   dryRun: boolean;
   importId: string | null;
   totals: { orders: number; lines: number; skus: number; units: number };
-  orders: { new: number; updated: number; unchanged: number; cancelled: number; historical: number };
+  orders: { new: number; updated: number; unchanged: number; cancelled: number; historical: number; ignored: number };
   listings: { new: number; unconfigured: number };
   skus: { new: number; pendingInEffect: number };
   pendingLines: number;

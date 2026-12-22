@@ -7,6 +7,7 @@ import { fmtDateTime, fmtDay } from '../../domain/dates';
 import { get, post } from '../../lib/api';
 import type { OrderDetail, PieceView } from '../../lib/types';
 import { DefinePrintModal } from './DefinePrintModal';
+import { FinishedPieceSuggestion, FinishedPieceTag } from './FinishedPieces';
 import { StatusBadge } from './OrdersPage';
 
 const STATE_LABELS: Record<PieceView['state'], string> = { reserved: 'Reservada', consumed: 'Baixada', released: 'Liberada', returned: 'Devolvida' };
@@ -103,6 +104,9 @@ export function OrderDetailPage() {
       </Card>
 
       <Card title="Peças" count={o.pieces.length}>
+        <div className="mb-3 empty:hidden">
+          <FinishedPieceSuggestion order={o} />
+        </div>
         <ul className="divide-y divide-slate-100 overflow-hidden rounded-lg border border-slate-200/80 bg-white">
           {o.pieces.map((p) => (
             <li key={p.id} className="flex flex-col gap-2 px-3 py-3 text-sm sm:flex-row sm:items-center sm:gap-4">
@@ -136,10 +140,11 @@ export function OrderDetailPage() {
                     )}
                     {p.print_status === 'none' && <span className="text-slate-500">Lisa</span>}
                   </div>
+                  <FinishedPieceTag piece={p} order={o} />
                 </div>
               </div>
               <span className="hidden w-24 shrink-0 text-slate-600 sm:block">{STATE_LABELS[p.state]}</span>
-              {p.state === 'reserved' && (p.print_status !== 'none' || p.custom_print_note) && (
+              {p.state === 'reserved' && !p.finished_piece_id && (p.print_status !== 'none' || p.custom_print_note) && (
                 <div className="flex flex-wrap gap-2 sm:shrink-0 sm:justify-end">
                   {p.print_status !== 'none' && (
                     <Button variant="secondary" className="flex-1 sm:flex-none" onClick={() => setPrintFor(p)}>

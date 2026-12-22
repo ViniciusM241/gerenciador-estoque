@@ -128,6 +128,29 @@ export function BatchPage() {
             )}
           </Card>
 
+          {s.finished.length > 0 && (
+            <Card title="Peças prontas (devolução)" subtitle="Já estampadas: pegar na prateleira de peças prontas">
+              <ul className="space-y-2">
+                {s.finished.map((x) => {
+                  const done = picked.has(`f:${x.key}`);
+                  return (
+                    <li key={x.key}>
+                      <PickRow done={done} onToggle={() => toggle(`f:${x.key}`)}>
+                        <span className="min-w-0 flex-1">
+                          <span className="block break-words font-semibold uppercase">
+                            {x.garment} <span className="normal-case text-slate-500">com</span> {x.print}
+                          </span>
+                          <span className="block break-words font-mono text-xs text-slate-500">{x.orders.join(' ')}</span>
+                        </span>
+                        <span className="shrink-0 text-xl font-black tabular-nums">×{x.qty}</span>
+                      </PickRow>
+                    </li>
+                  );
+                })}
+              </ul>
+            </Card>
+          )}
+
           {s.stamp.length > 0 && (
             <Card title="2. Estampar" subtitle={`${stamped} de ${totalStamp} estampadas`}>
               <Progress value={stamped} total={totalStamp} />

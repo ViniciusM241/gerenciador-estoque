@@ -10,6 +10,8 @@ export interface BatchSheet {
   batch: { id: string; name: string; created_at: string };
   collect: { item_id: string; type: string; color: string; color_hex: string | null; size: string; qty: number }[];
   stamp: { key: string; garment: string; print: string; qty: number; orders: string[] }[];
+  /** Peças prontas (devoluções estampadas) usadas no lugar de coletar + estampar. */
+  finished: { key: string; garment: string; print: string; qty: number; orders: string[] }[];
   cards: {
     sequence: number;
     order_id: string;
@@ -17,7 +19,7 @@ export interface BatchSheet {
     last4: string;
     packed_at: string | null;
     blockers: string[];
-    pieces: { color: string; size: string; type: string; print: string | null }[];
+    pieces: { color: string; size: string; type: string; print: string | null; finished: boolean }[];
   }[];
 }
 
@@ -107,6 +109,24 @@ export function BatchSheetPage() {
         )}
       </section>
 
+      {s.finished.length > 0 && (
+        <section className="avoid-break mt-4">
+          <h2 className="border-b-2 border-black text-lg font-bold">Peças prontas (devolução) — pegar já estampadas</h2>
+          <table className="mt-1 w-full text-sm">
+            <tbody>
+              {s.finished.map((x) => (
+                <tr key={x.key} className="border-b border-dotted border-black">
+                  <td className="py-1 uppercase">{x.garment}</td>
+                  <td className="font-semibold">{x.print}</td>
+                  <td className="text-right font-bold">{x.qty}</td>
+                  <td className="pl-3 font-mono text-xs">{x.orders.join(' ')}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </section>
+      )}
+
       {withCards && (
         <section className="page-break mt-4">
           <h2 className="border-b-2 border-black text-lg font-bold">3. Fichas de reserva</h2>
@@ -131,6 +151,7 @@ export function BatchSheetPage() {
                       <li key={i}>
                         [ ] {p.color.toUpperCase().padEnd(8, ' ')} {p.size}
                         {p.print ? ` > ${p.print}` : ''}
+                        {p.finished ? ' (PRONTA)' : ''}
                       </li>
                     ))}
                   </ul>

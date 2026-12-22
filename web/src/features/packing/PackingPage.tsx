@@ -10,6 +10,7 @@ import { stopCamera } from '../../lib/camera';
 import { useLastImport } from '../../lib/queries';
 import { feedback } from '../../lib/scanner';
 import type { OrderDetail } from '../../lib/types';
+import { FinishedPieceSuggestion, FinishedPieceTag } from '../orders/FinishedPieces';
 import { CameraScanner } from './CameraScanner';
 
 interface Match {
@@ -275,6 +276,9 @@ export function PackingPage() {
             {position(view.order.id) && <span className="text-base text-slate-600 sm:text-lg">{position(view.order.id)}</span>}
           </div>
           <p className="break-all font-mono text-sm text-slate-500">{view.order.external_id}</p>
+          <div className="mt-3 empty:hidden">
+            <FinishedPieceSuggestion large order={view.order} onUpdated={(o) => setView({ ...view, order: o })} />
+          </div>
           {blocked ? (
             <div className="mt-4 rounded-lg border-4 border-red-700 p-4 text-center">
               <p className="text-3xl font-black tracking-wide text-red-700 sm:text-4xl">NÃO EMBALAR</p>
@@ -318,6 +322,11 @@ export function PackingPage() {
                           </span>
                         )}
                         {p.custom_print_note && <span className="mt-1 block break-words text-base sm:text-lg">sob medida: {p.custom_print_note}</span>}
+                        {p.finished_piece_id && (
+                          <span className="mt-1 block">
+                            <FinishedPieceTag piece={p} order={view.order} onUpdated={(o) => setView({ ...view, order: o })} />
+                          </span>
+                        )}
                       </span>
                       {p.print_code && p.print_has_image && p.print_id && <PrintImage printId={p.print_id} className="h-16 w-16 shrink-0 sm:h-20 sm:w-20" />}
                     </label>

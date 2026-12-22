@@ -26,6 +26,10 @@ export interface PieceView {
   custom_print_note: string | null;
   custom_print_ready: boolean;
   state: string;
+  /** Peça pronta (devolução) usada no lugar de camiseta + estampa. */
+  finished_piece_id: string | null;
+  /** Peças prontas iguais disponíveis (só para peça reservada que ainda não usa uma). */
+  finished_available: number;
 }
 
 export interface OrderDetail {
@@ -138,7 +142,13 @@ export class OrdersService {
               p.garment_item_id, g.label AS garment_label, g.garment_type_name, g.color_name, g.color_hex, g.size_code,
               p.print_item_id, pr.print_id, pr.print_code, pr.print_name,
               (pr.print_image_path IS NOT NULL) AS print_has_image,
-              p.print_status, p.custom_print_note, p.custom_print_ready, p.state
+              p.print_status, p.custom_print_note, p.custom_print_ready, p.state, p.finished_piece_id,
+              CASE WHEN p.state = 'reserved' AND p.finished_piece_id IS NULL AND p.print_item_id IS NOT NULL
+                        AND p.custom_print_note IS NULL
+                   THEN (SELECT COALESCE(sum(f.available), 0)::int FROM v_finished_pieces f
+                          WHERE f.garment_item_id = p.garment_item_id AND f.print_item_id = p.print_item_id
+                            AND f.custom_print_note IS NULL AND f.available > 0)
+                   ELSE 0 END AS finished_available
          FROM order_pieces p
          JOIN order_lines ol ON ol.id = p.order_line_id
          JOIN v_stock_items g ON g.id = p.garment_item_id
@@ -242,13 +252,14 @@ export class OrdersService {
       if (!ref) notFound('Peça');
       const order = await this.engine.lockOrder(t, ref.order_id);
       if (order.status === 'cancelled') businessError('Pedido cancelado');
-      const [piece] = await sql<{ id: string; print_item_id: string | null; state: string }>(
+      const [piece] = await sql<{ id: string; print_item_id: string | null; state: string; finished_piece_id: string | null }>(
         this.sequelize,
-        'SELECT id, print_item_id, state FROM order_pieces WHERE id = $1 FOR UPDATE',
+        'SELECT id, print_item_id, state, finished_piece_id FROM order_pieces WHERE id = $1 FOR UPDATE',
         [pieceId],
         t,
       );
       if (piece.state !== 'reserved') businessError('Só é possível definir a estampa de peças reservadas');
+      if (piece.finished_piece_id) businessError('A peça usa uma peça pronta: desfaça antes de trocar a estampa');
 
       const batch = this.engine.newBatch(t, userId);
       if (piece.print_item_id) {
@@ -277,6 +288,90 @@ export class OrdersService {
       await batch.flush();
       return this.detail(ref.order_id, t);
     });
+  }
+
+  /**
+   * Usa uma peça pronta (camiseta estampada devolvida, mesma cor, tamanho e
+   * estampa) no lugar de camiseta lisa + estampa: libera as duas reservas.
+   * Sempre por confirmação do usuário, pedido a pedido.
+   */
+  async useFinishedPiece(pieceId: string, userId: string) {
+    return this.sequelize.transaction(async (t) => {
+      const { orderId, piece } = await this.lockPiece(t, pieceId);
+      if (piece.finished_piece_id) return this.detail(orderId, t);
+      if (!piece.print_item_id || piece.custom_print_note) businessError('Só peças com estampa do cadastro podem usar uma peça pronta');
+
+      // Bloqueia as candidatas antes de contar o uso: dois aparelhos não pegam a mesma peça.
+      const candidates = await sql<{ id: string }>(
+        this.sequelize,
+        `SELECT id FROM finished_pieces
+          WHERE garment_item_id = $1 AND print_item_id = $2 AND custom_print_note IS NULL
+          ORDER BY created_at, id FOR UPDATE`,
+        [piece.garment_item_id, piece.print_item_id],
+        t,
+      );
+      const [free] = candidates.length
+        ? await sql<{ id: string }>(
+            this.sequelize,
+            'SELECT id FROM v_finished_pieces WHERE id = ANY($1::uuid[]) AND available > 0 ORDER BY created_at, id LIMIT 1',
+            [candidates.map((c) => c.id)],
+            t,
+          )
+        : [];
+      if (!free) businessError('Não há peça pronta igual disponível');
+
+      await exec(this.sequelize, 'UPDATE order_pieces SET finished_piece_id = $2, updated_at = now() WHERE id = $1', [pieceId, free.id], t);
+      const batch = this.engine.newBatch(t, userId);
+      const reason = 'Usa peça pronta (devolução)';
+      batch.add({ itemId: piece.garment_item_id, type: 'release', deltaReserved: -1, orderPieceId: pieceId, reason });
+      batch.add({ itemId: piece.print_item_id, type: 'release', deltaReserved: -1, orderPieceId: pieceId, reason });
+      await batch.flush();
+      return this.detail(orderId, t);
+    });
+  }
+
+  /** Desfaz o uso da peça pronta: volta a reservar camiseta e estampa. */
+  async unuseFinishedPiece(pieceId: string, userId: string) {
+    return this.sequelize.transaction(async (t) => {
+      const { orderId, piece } = await this.lockPiece(t, pieceId);
+      if (!piece.finished_piece_id) return this.detail(orderId, t);
+      await exec(this.sequelize, 'UPDATE order_pieces SET finished_piece_id = NULL, updated_at = now() WHERE id = $1', [pieceId], t);
+      const batch = this.engine.newBatch(t, userId);
+      const reason = 'Peça pronta desfeita';
+      batch.add({ itemId: piece.garment_item_id, type: 'reserve', deltaReserved: 1, orderPieceId: pieceId, reason });
+      if (piece.print_item_id) batch.add({ itemId: piece.print_item_id, type: 'reserve', deltaReserved: 1, orderPieceId: pieceId, reason });
+      await batch.flush();
+      return this.detail(orderId, t);
+    });
+  }
+
+  /** Bloqueia pedido e peça; só peças reservadas de pedidos ainda não embalados. */
+  private async lockPiece(t: Transaction, pieceId: string) {
+    const [ref] = await sql<{ order_id: string }>(
+      this.sequelize,
+      'SELECT ol.order_id FROM order_pieces p JOIN order_lines ol ON ol.id = p.order_line_id WHERE p.id = $1',
+      [pieceId],
+      t,
+    );
+    if (!ref) notFound('Peça');
+    const order = await this.engine.lockOrder(t, ref.order_id);
+    if (order.packed_at) businessError('Pedido já embalado: desfaça a embalagem antes');
+    if (order.status !== 'to_ship' && order.status !== 'unpaid') businessError('Só pedidos a enviar podem trocar a peça');
+    const [piece] = await sql<{
+      id: string;
+      garment_item_id: string;
+      print_item_id: string | null;
+      custom_print_note: string | null;
+      state: string;
+      finished_piece_id: string | null;
+    }>(
+      this.sequelize,
+      'SELECT id, garment_item_id, print_item_id, custom_print_note, state, finished_piece_id FROM order_pieces WHERE id = $1 FOR UPDATE',
+      [pieceId],
+      t,
+    );
+    if (piece.state !== 'reserved') businessError('A peça não está reservada');
+    return { orderId: ref.order_id, piece };
   }
 
   async setCustomReady(pieceId: string, ready: boolean) {

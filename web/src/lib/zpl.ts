@@ -20,9 +20,12 @@ export interface LabelSize {
   dpmm: number;
 }
 
-/** Quantidade de etiquetas (blocos ^XA … ^XZ). */
+/**
+ * Quantidade de etiquetas (blocos ^XA … ^XZ). Blocos que só apagam um gráfico
+ * da memória da impressora (^XA^IDR:...^XZ, comuns na Shopee) não contam.
+ */
 export function countLabels(zpl: string) {
-  return (zpl.match(/\^XA/gi) ?? []).length;
+  return (zpl.match(/\^XA[\s\S]*?(?:\^XZ|$)/gi) ?? []).filter((b) => !/^\^XA\s*(\^ID[^^]*\^FS\s*)+\^XZ$/i.test(b.trim())).length;
 }
 
 /** Tamanho declarado no próprio ZPL (^PW largura e ^LL comprimento, em pontos). */
@@ -37,10 +40,22 @@ export function detectSize(zpl: string, dpmm: number): { widthMm: number; height
   return { widthMm, heightMm };
 }
 
+/**
+ * Gráficos compactados (`:Z64:`/`:B64:`) da Shopee vêm com o base64 sem o
+ * `=` final, e o renderizador recusa ("unexpected EOF"). Completa o
+ * preenchimento e descarta o CRC, que foi calculado sobre o texto sem ele.
+ */
+export function normalizeZpl(zpl: string): string {
+  return zpl.replace(/:(Z64|B64):([A-Za-z0-9+/\s]+?)(=*)(?::[0-9A-Fa-f]{4})?(?=[\^~]|$)/g, (_, kind: string, data: string) => {
+    const clean = data.replace(/\s+/g, '');
+    return `:${kind}:${clean}${'='.repeat((4 - (clean.length % 4)) % 4)}`;
+  });
+}
+
 /** Renderiza todas as etiquetas; devolve PNGs em base64. */
 export async function renderLabels(zpl: string, size: LabelSize): Promise<string[]> {
   const z = await loadApi();
-  return z.zplToBase64MultipleAsync(zpl, size.widthMm, size.heightMm, size.dpmm);
+  return z.zplToBase64MultipleAsync(normalizeZpl(zpl), size.widthMm, size.heightMm, size.dpmm);
 }
 
 const MM_TO_PT = 72 / 25.4;

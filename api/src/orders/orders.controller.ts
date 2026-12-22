@@ -91,6 +91,18 @@ export class OrdersController {
     return this.orders.definePiecePrint(id, user.id, body);
   }
 
+  @Post('order-pieces/:id/use-finished')
+  @HttpCode(200)
+  useFinished(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: AuthUser) {
+    return this.orders.useFinishedPiece(id, user.id);
+  }
+
+  @Post('order-pieces/:id/unuse-finished')
+  @HttpCode(200)
+  unuseFinished(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: AuthUser) {
+    return this.orders.unuseFinishedPiece(id, user.id);
+  }
+
   @Post('order-pieces/:id/custom-ready')
   @HttpCode(200)
   ready(@Param('id', ParseUUIDPipe) id: string, @Body(new ZodPipe(readyBody)) body: z.infer<typeof readyBody>) {
