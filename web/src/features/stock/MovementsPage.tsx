@@ -9,6 +9,7 @@ import { MOVEMENT_LABELS } from '../../lib/types';
 interface Movement {
   id: string;
   label: string;
+  migrated_from: string | null;
   type: string;
   delta_on_hand: number;
   delta_reserved: number;
@@ -59,7 +60,10 @@ export function MovementsPage() {
             {list.data!.map((m) => (
               <tr key={m.id}>
                 <Td className="whitespace-nowrap">{fmtDateTime(m.created_at)}</Td>
-                <Td>{m.label}</Td>
+                <Td>
+                  {m.label}
+                  {m.migrated_from && <span className="block text-xs text-slate-500">migrado de {m.migrated_from}</span>}
+                </Td>
                 <Td>{MOVEMENT_LABELS[m.type] ?? m.type}</Td>
                 <Td>{sign(m.delta_on_hand)}</Td>
                 <Td>{sign(m.delta_reserved)}</Td>

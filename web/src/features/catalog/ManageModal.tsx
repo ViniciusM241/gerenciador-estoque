@@ -121,7 +121,7 @@ export function ManageModal({ kind, entry, targets, onClose }: { kind: CatalogKi
             <h3 className="font-semibold">Migrar para outr{L.article} {L.one} e excluir</h3>
             <p className="text-slate-600">
               Tudo de “{entry.name}” passa para o destino: saldos, reservas dos pedidos, composições, compras{kind === 'garment-types' || kind === 'prints' ? ' e anúncios' : ''}. O histórico de
-              movimentações é mantido. Depois, “{entry.name}” some dos cadastros e passa a ser lido como o destino nas importações.
+              movimentações e compras passa a contar como do destino; se uma mesma compra tiver os dois, as linhas são somadas. Depois, “{entry.name}” some dos cadastros e passa a ser lido como o destino nas importações.
             </p>
             <div className="flex flex-wrap items-end gap-2">
               <Field label="Destino">

@@ -59,7 +59,7 @@ export class PurchasesController {
               sum(pi.qty_cancelled)::int AS qty_cancelled,
               sum(GREATEST(0, pi.qty_ordered - pi.qty_received - pi.qty_cancelled))::int AS qty_pending
          FROM purchases p
-         JOIN purchase_items pi ON pi.purchase_id = p.id
+         JOIN purchase_items pi ON pi.purchase_id = p.id AND pi.merged_into_id IS NULL
          JOIN v_stock_items v ON v.id = pi.item_id
         GROUP BY p.id
         ORDER BY p.ordered_at DESC
@@ -77,7 +77,7 @@ export class PurchasesController {
                 'qty_received', pi.qty_received, 'qty_cancelled', pi.qty_cancelled
               ) ORDER BY v.kind, v.label), '[]') AS items
          FROM purchases p
-         JOIN purchase_items pi ON pi.purchase_id = p.id
+         JOIN purchase_items pi ON pi.purchase_id = p.id AND pi.merged_into_id IS NULL
          JOIN v_stock_items v ON v.id = pi.item_id
         WHERE p.id = $1
         GROUP BY p.id`,
@@ -260,7 +260,7 @@ export class PurchasesController {
     if (!p) notFound('Compra');
     return sql<PurchaseItemRow>(
       this.sequelize,
-      'SELECT id, item_id, qty_ordered, qty_received, qty_cancelled FROM purchase_items WHERE purchase_id = $1',
+      'SELECT id, item_id, qty_ordered, qty_received, qty_cancelled FROM purchase_items WHERE purchase_id = $1 AND merged_into_id IS NULL',
       [id],
       t,
     );

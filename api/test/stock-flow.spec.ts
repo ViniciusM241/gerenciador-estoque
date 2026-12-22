@@ -568,6 +568,46 @@ describe('Cadastros: excluir e migrar', () => {
     expect(after.aliases.colors).toEqual([expect.objectContaining({ alias: 'pretinho', targetId: preto.id, removable: false })]);
   });
 
+  it('migra cor com compras: soma as linhas da mesma compra e o histórico passa para o destino', async () => {
+    const cinzinha = await ctx.api.post('/colors', { name: 'Cinzinha' });
+    const g = (await catalog()).sizes.find((s) => s.code === 'G')!;
+    await ctx.api.post('/stock-items/grid', { garmentTypeId: ids.type, colorIds: [cinzinha.body.id], sizeIds: [g.id] });
+    const src = await itemId('cinzinha', 'G');
+    const before = await balance(ctx.db, ids.cinzaG);
+
+    // Compra 1 tem origem e destino; compra 2 só a origem.
+    const p1 = await ctx.api.post('/purchases', { idempotencyKey: key(), items: [{ itemId: src, qty: 5 }, { itemId: ids.cinzaG, qty: 3 }] });
+    const p2 = await ctx.api.post('/purchases', { idempotencyKey: key(), items: [{ itemId: src, qty: 4 }] });
+    const d1 = (await ctx.api.get(`/purchases/${p1.body.id}`)).body;
+    const srcLine = d1.items.find((i: { item_id: string }) => i.item_id === src).id;
+    await ctx.api.post(`/purchases/${p1.body.id}/receive`, { idempotencyKey: key(), items: [{ purchaseItemId: srcLine, qty: 2 }] });
+
+    const cinza = (await catalog()).colors.find((c) => c.nameNorm === 'cinza')!;
+    const res = await ctx.api.post(`/catalog/colors/${cinzinha.body.id}/merge`, { targetId: cinza.id });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+
+    // Saldos: tudo no destino (2 recebidas; 3 + 7 a caminho).
+    expect(await balance(ctx.db, ids.cinzaG)).toEqual({ on_hand: before.on_hand + 2, reserved: before.reserved, incoming: before.incoming + 10 });
+    expect(await balance(ctx.db, src)).toEqual({ on_hand: 0, reserved: 0, incoming: 0 });
+
+    // Compra 1: uma linha só, somada.
+    const a1 = (await ctx.api.get(`/purchases/${p1.body.id}`)).body;
+    expect(a1.items).toEqual([expect.objectContaining({ item_id: ids.cinzaG, qty_ordered: 8, qty_received: 2, qty_cancelled: 0 })]);
+    const a2 = (await ctx.api.get(`/purchases/${p2.body.id}`)).body;
+    expect(a2.items).toEqual([expect.objectContaining({ item_id: ids.cinzaG, qty_ordered: 4 })]);
+
+    // A compra somada continua recebível normalmente.
+    const line = a1.items[0].id;
+    const rec = await ctx.api.post(`/purchases/${p1.body.id}/receive`, { idempotencyKey: key(), cancelRest: true, items: [{ purchaseItemId: line, qty: 6 }] });
+    expect(rec.status, JSON.stringify(rec.body)).toBe(200);
+    expect(await balance(ctx.db, ids.cinzaG)).toEqual({ on_hand: before.on_hand + 8, reserved: before.reserved, incoming: before.incoming + 4 });
+
+    // Histórico do destino inclui o da origem, com o nome antigo.
+    const hist = (await ctx.api.get(`/stock/movements?itemId=${ids.cinzaG}&limit=500`)).body as { item_id: string; migrated_from: string | null; type: string }[];
+    expect(hist.every((m) => m.item_id === ids.cinzaG)).toBe(true);
+    expect(hist.some((m) => m.type === 'purchase_received' && m.migrated_from?.includes('Cinzinha'))).toBe(true);
+  });
+
   it('vincula "Off-white" da planilha a "Off white" em vez de criar outra cor', async () => {
     const offWhite = await ctx.api.post('/colors', { name: 'Off white' });
     const g = (await catalog()).sizes.find((s) => s.code === 'G')!;

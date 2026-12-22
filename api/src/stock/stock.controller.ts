@@ -44,15 +44,20 @@ export class StockController {
   movements(@Query(new ZodPipe(movementsQuery)) q: z.infer<typeof movementsQuery>) {
     return sql(
       this.sequelize,
-      `SELECT m.id, m.item_id, v.label, m.type, m.delta_on_hand, m.delta_reserved, m.delta_incoming,
+      // Item migrado: o histórico aparece como do destino (com o nome antigo ao lado).
+      `SELECT m.id, COALESCE(si.merged_into_id, m.item_id) AS item_id, v.label,
+              CASE WHEN si.merged_into_id IS NOT NULL THEN orig.label END AS migrated_from,
+              m.type, m.delta_on_hand, m.delta_reserved, m.delta_incoming,
               m.reason, m.created_at, u.email AS user_email, o.external_id AS order_external_id
          FROM stock_movements m
-         JOIN v_stock_items v ON v.id = m.item_id
+         JOIN stock_items si ON si.id = m.item_id
+         JOIN v_stock_items v ON v.id = COALESCE(si.merged_into_id, m.item_id)
+         JOIN v_stock_items orig ON orig.id = m.item_id
          LEFT JOIN users u ON u.id = m.user_id
          LEFT JOIN order_pieces p ON p.id = m.order_piece_id
          LEFT JOIN order_lines l ON l.id = p.order_line_id
          LEFT JOIN orders o ON o.id = l.order_id
-        WHERE ($1::uuid IS NULL OR m.item_id = $1) AND ($2::text IS NULL OR m.type = $2)
+        WHERE ($1::uuid IS NULL OR m.item_id = $1 OR si.merged_into_id = $1) AND ($2::text IS NULL OR m.type = $2)
         ORDER BY m.created_at DESC, m.id
         LIMIT $3`,
       [q.itemId ?? null, q.type ?? null, q.limit],

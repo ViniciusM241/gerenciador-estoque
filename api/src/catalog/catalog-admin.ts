@@ -248,27 +248,59 @@ export async function mergeCatalogEntry(db: Sequelize, kind: CatalogKind, source
       move('deltaOnHand', b.on_hand);
 
       // Compras: o item da compra passa para o destino, com o que ainda está a caminho.
-      const clash = await sql<{ purchase_id: string }>(
+      // Se a mesma compra já tem o destino, as duas linhas são somadas na do destino.
+      const lines = await sql<{
+        id: string;
+        open: number;
+        tgt_line: string | null;
+        qty_ordered: number;
+        qty_received: number;
+        qty_cancelled: number;
+        has_movements: boolean;
+      }>(
         db,
-        `SELECT a.purchase_id FROM purchase_items a JOIN purchase_items b ON b.purchase_id = a.purchase_id
-          WHERE a.item_id = $1 AND b.item_id = $2 LIMIT 1`,
-        [src, tgt],
-        t,
-      );
-      if (clash.length) {
-        businessError('Uma mesma compra tem o item de origem e o de destino: receba ou cancele essa compra antes de migrar');
-      }
-      const moved = await sql<{ id: string; open: number }>(
-        db,
-        `UPDATE purchase_items SET item_id = $2 WHERE item_id = $1
-         RETURNING id, (qty_ordered - qty_received - qty_cancelled)::int AS open`,
+        `SELECT a.id, GREATEST(0, a.qty_ordered - a.qty_received - a.qty_cancelled)::int AS open, b.id AS tgt_line,
+                a.qty_ordered, a.qty_received, a.qty_cancelled,
+                EXISTS (SELECT 1 FROM stock_movements m WHERE m.purchase_item_id = a.id) AS has_movements
+           FROM purchase_items a
+           LEFT JOIN purchase_items b ON b.purchase_id = a.purchase_id AND b.item_id = $2 AND b.merged_into_id IS NULL
+          WHERE a.item_id = $1 AND a.merged_into_id IS NULL
+          ORDER BY a.id`,
         [src, tgt],
         t,
       );
       let incomingLeft = b.incoming;
-      for (const pi of moved) {
+      for (const pi of lines) {
+        let lineId = pi.id;
+        if (!pi.tgt_line) {
+          await exec(db, 'UPDATE purchase_items SET item_id = $2 WHERE id = $1', [pi.id, tgt], t);
+        } else {
+          lineId = pi.tgt_line;
+          // Soma na linha do destino; o cancelado nunca passa do que faltava receber.
+          await exec(
+            db,
+            `UPDATE purchase_items SET
+                qty_ordered = qty_ordered + $2,
+                qty_received = qty_received + $3,
+                qty_cancelled = LEAST(qty_cancelled + $4, GREATEST(0, qty_ordered + $2 - qty_received - $3))
+              WHERE id = $1`,
+            [pi.tgt_line, pi.qty_ordered, pi.qty_received, pi.qty_cancelled],
+            t,
+          );
+          if (pi.has_movements) {
+            // Fica zerada, só para as movimentações antigas continuarem apontando para algo.
+            await exec(
+              db,
+              'UPDATE purchase_items SET qty_ordered = 0, qty_received = 0, qty_cancelled = 0, merged_into_id = $2 WHERE id = $1',
+              [pi.id, pi.tgt_line],
+              t,
+            );
+          } else {
+            await exec(db, 'DELETE FROM purchase_items WHERE id = $1', [pi.id], t);
+          }
+        }
         const q = Math.min(pi.open, incomingLeft);
-        if (q > 0) move('deltaIncoming', q, { purchaseItemId: pi.id });
+        if (q > 0) move('deltaIncoming', q, { purchaseItemId: lineId });
         incomingLeft -= Math.max(q, 0);
       }
       move('deltaIncoming', incomingLeft);
@@ -292,9 +324,13 @@ export async function mergeCatalogEntry(db: Sequelize, kind: CatalogKind, source
       }
     }
 
-    // Itens antigos: os sem nenhuma movimentação somem; os demais ficam inativos (histórico).
+    // Itens antigos: os sem nenhuma movimentação somem; os demais ficam inativos e
+    // apontam para o destino, que passa a responder pelo histórico deles (e dos já migrados para eles).
     const srcIds = pairs.map((p) => p.src);
-    await exec(db, `UPDATE stock_items SET active = false WHERE id = ANY($1::uuid[])`, [srcIds], t);
+    for (const { src, tgt } of pairs) {
+      await exec(db, 'UPDATE stock_items SET merged_into_id = $2 WHERE merged_into_id = $1', [src, tgt], t);
+      await exec(db, 'UPDATE stock_items SET merged_into_id = $2, active = false WHERE id = $1', [src, tgt], t);
+    }
     const unused = `SELECT id FROM stock_items si WHERE si.id = ANY($1::uuid[])
                       AND NOT EXISTS (SELECT 1 FROM stock_movements m WHERE m.item_id = si.id)`;
     await exec(db, `DELETE FROM stock_balances WHERE item_id IN (${unused})`, [srcIds], t);
