@@ -381,7 +381,7 @@ function ReadyBlock({ withTracking, withoutTracking }: { withTracking: ReadyOrde
     mutationFn: () => post<{ id: string }>('/batches', { orderIds: [...selected] }),
     onSuccess: async (b) => {
       await invalidate();
-      navigate(`/lotes/${b.id}/folha`);
+      navigate(`/lotes/${b.id}`);
     },
   });
   const toggle = (id: string) => {

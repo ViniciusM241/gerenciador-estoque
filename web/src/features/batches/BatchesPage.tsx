@@ -1,4 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
+import { Link } from 'react-router';
 import { Badge, ButtonLink, Card, Empty, ErrorBox, Loading, PageTitle, Table, Td } from '../../components/ui';
 import { fmtDateTime } from '../../domain/dates';
 import { get } from '../../lib/api';
@@ -27,7 +28,11 @@ export function BatchesPage() {
           <Table head={['Lote', 'Criado', 'Embalados', '']}>
             {list.data!.map((b) => (
               <tr key={b.id}>
-                <Td>{b.name}</Td>
+                <Td>
+                  <Link to={`/lotes/${b.id}`} className="font-medium text-brand-700 hover:underline">
+                    {b.name}
+                  </Link>
+                </Td>
                 <Td>{fmtDateTime(b.created_at)}</Td>
                 <Td>
                   <Badge tone={b.packed === b.total ? 'green' : 'amber'}>
@@ -35,8 +40,8 @@ export function BatchesPage() {
                   </Badge>
                 </Td>
                 <Td className="space-x-2 whitespace-nowrap text-right">
-                  <ButtonLink to={`/lotes/${b.id}/folha`} variant="secondary">
-                    Folha A4
+                  <ButtonLink to={`/lotes/${b.id}`} variant="secondary">
+                    Separar
                   </ButtonLink>
                   <ButtonLink to={`/lotes/${b.id}/conferencia`} icon="scan">
                     Conferir

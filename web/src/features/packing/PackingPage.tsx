@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import { useParams } from 'react-router';
+import { useParams, useSearchParams } from 'react-router';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Badge, Button, ButtonLink, Card, ErrorBox, Input, Notice, PageTitle, PrintImage, useInvalidateStock } from '../../components/ui';
 import { fmtDateTime } from '../../domain/dates';
@@ -48,6 +48,7 @@ export function PackingPage() {
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const [params, setParams] = useSearchParams();
 
   // Ao sair da conferência, desliga a câmera de vez.
   useEffect(() => stopCamera, []);
@@ -70,6 +71,14 @@ export function PackingPage() {
       setBusy(null);
     }
   }, []);
+
+  // Vindo da lista do lote (?pedido=…): abre direto o pedido escolhido.
+  const pedido = params.get('pedido');
+  useEffect(() => {
+    if (!pedido) return;
+    setParams({}, { replace: true });
+    openOrder(pedido, null).catch(setError);
+  }, [pedido, openOrder, setParams]);
 
   const process = useCallback(
     async (raw: string, learnCode: string | null = null) => {
@@ -191,7 +200,7 @@ export function PackingPage() {
 
   return (
     <div className="mx-auto max-w-3xl space-y-3 sm:space-y-4">
-      <PageTitle subtitle="Leia a etiqueta e confira cada peça antes de fechar o pacote" actions={batch.data && <ButtonLink to={`/lotes/${batch.data.id}/folha`} variant="secondary">Folha A4</ButtonLink>}>
+      <PageTitle subtitle="Leia a etiqueta e confira cada peça antes de fechar o pacote" actions={batch.data && <ButtonLink to={`/lotes/${batch.data.id}`} variant="secondary">Voltar ao lote</ButtonLink>}>
         Conferência {batch.data ? `— ${batch.data.name}` : ''}
       </PageTitle>
       <p className="text-xs text-slate-600 sm:text-sm">

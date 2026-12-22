@@ -89,11 +89,89 @@ describe('Fase 1: base e estoque', () => {
     expect(purchase.status).toBe(200);
     expect((await balance(ctx.db, ids.brancoG)).incoming).toBe(10);
     const list = (await ctx.api.get('/purchases')).body;
-    const pi = list[0].items[0];
+    expect(list[0]).toMatchObject({ id: purchase.body.id, items: 1, qty_ordered: 10 });
+    const pi = (await ctx.api.get(`/purchases/${purchase.body.id}`)).body.items[0];
     await ctx.api.post(`/purchases/${purchase.body.id}/receive`, { idempotencyKey: key(), items: [{ purchaseItemId: pi.id, qty: 4 }] });
     expect(await balance(ctx.db, ids.brancoG)).toEqual({ on_hand: 5, reserved: 0, incoming: 6 });
     await ctx.api.post(`/purchases/${purchase.body.id}/cancel`, { idempotencyKey: key() });
     expect(await balance(ctx.db, ids.brancoG)).toEqual({ on_hand: 5, reserved: 0, incoming: 0 });
+  });
+
+  it('conferência do recebimento: linha a linha, com 0 e cancelando o que não chegou', async () => {
+    const before = { preto: await balance(ctx.db, ids.pretoG), cinza: await balance(ctx.db, ids.cinzaG) };
+    const purchase = await ctx.api.post('/purchases', {
+      idempotencyKey: key(),
+      items: [
+        { itemId: ids.pretoG, qty: 5 },
+        { itemId: ids.cinzaG, qty: 2 },
+      ],
+    });
+    const p = (await ctx.api.get(`/purchases/${purchase.body.id}`)).body;
+    const line = (id: string) => p.items.find((i: { item_id: string }) => i.item_id === id).id;
+
+    // Tudo zero sem cancelar o restante: nada a fazer.
+    const empty = await ctx.api.post(`/purchases/${p.id}/receive`, {
+      idempotencyKey: key(),
+      items: [{ purchaseItemId: line(ids.pretoG), qty: 0 }, { purchaseItemId: line(ids.cinzaG), qty: 0 }],
+    });
+    expect(empty.status).toBe(400);
+
+    const k = key();
+    const body = {
+      idempotencyKey: k,
+      cancelRest: true,
+      items: [{ purchaseItemId: line(ids.pretoG), qty: 3 }, { purchaseItemId: line(ids.cinzaG), qty: 0 }],
+    };
+    expect((await ctx.api.post(`/purchases/${p.id}/receive`, body)).status).toBe(200);
+    expect((await ctx.api.post(`/purchases/${p.id}/receive`, body)).status).toBe(200); // repetição não duplica
+
+    expect(await balance(ctx.db, ids.pretoG)).toEqual({ ...before.preto, on_hand: before.preto.on_hand + 3 });
+    expect(await balance(ctx.db, ids.cinzaG)).toEqual(before.cinza);
+    const after = (await ctx.api.get(`/purchases/${p.id}`)).body;
+    expect(after.status).toBe('received');
+    expect(after.items.find((i: { item_id: string }) => i.item_id === ids.pretoG)).toMatchObject({ qty_received: 3, qty_cancelled: 2 });
+    expect(after.items.find((i: { item_id: string }) => i.item_id === ids.cinzaG)).toMatchObject({ qty_received: 0, qty_cancelled: 2 });
+  });
+
+  it('recebimento com quantidade diferente do previsto e item não previsto: só o conferido entra no físico', async () => {
+    const before = { preto: await balance(ctx.db, ids.pretoG), branco: await balance(ctx.db, ids.brancoG), cinza: await balance(ctx.db, ids.cinzaG) };
+    const purchase = await ctx.api.post('/purchases', {
+      idempotencyKey: key(),
+      items: [
+        { itemId: ids.pretoG, qty: 3 },
+        { itemId: ids.brancoG, qty: 4 },
+      ],
+    });
+    const p = (await ctx.api.get(`/purchases/${purchase.body.id}`)).body;
+    const line = (id: string) => p.items.find((i: { item_id: string }) => i.item_id === id).id;
+    const k = key();
+    const body = {
+      idempotencyKey: k,
+      cancelRest: true,
+      items: [{ purchaseItemId: line(ids.pretoG), qty: 5 }, { purchaseItemId: line(ids.brancoG), qty: 1 }],
+      extra: [{ itemId: ids.cinzaG, qty: 2 }],
+    };
+    const res = await ctx.api.post(`/purchases/${p.id}/receive`, body);
+    expect(res.status).toBe(200);
+    expect((await ctx.api.post(`/purchases/${p.id}/receive`, body)).status).toBe(200); // repetição sem efeito
+
+    // Preto: pediu 3, chegou 5 → +5 no físico, a caminho volta ao que era.
+    expect(await balance(ctx.db, ids.pretoG)).toEqual({ ...before.preto, on_hand: before.preto.on_hand + 5 });
+    // Branco: pediu 4, chegou 1, o resto foi cancelado.
+    expect(await balance(ctx.db, ids.brancoG)).toEqual({ ...before.branco, on_hand: before.branco.on_hand + 1 });
+    // Cinza: não estava na compra, chegou 2.
+    expect(await balance(ctx.db, ids.cinzaG)).toEqual({ ...before.cinza, on_hand: before.cinza.on_hand + 2 });
+
+    const after = (await ctx.api.get(`/purchases/${p.id}`)).body;
+    expect(after.status).toBe('received');
+    expect(after.items).toHaveLength(3);
+    expect(after.items.find((i: { item_id: string }) => i.item_id === ids.cinzaG)).toMatchObject({ qty_ordered: 0, qty_received: 2, qty_cancelled: 0 });
+    const row = (await ctx.api.get('/purchases')).body.find((x: { id: string }) => x.id === p.id);
+    expect(row).toMatchObject({ qty_pending: 0, qty_received: 8 });
+
+    // Compra finalizada não recebe nova conferência.
+    const again = await ctx.api.post(`/purchases/${p.id}/receive`, { idempotencyKey: key(), items: [{ purchaseItemId: line(ids.pretoG), qty: 1 }] });
+    expect(again.status).toBe(422);
   });
 
   it('movimentações não podem ser editadas nem apagadas', async () => {

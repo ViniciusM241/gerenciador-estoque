@@ -99,21 +99,21 @@ export class BatchesController {
     );
     const details = await Promise.all(orderRows.map((o) => this.orders.detail(o.id)));
 
-    const collect = new Map<string, { type: string; color: string; size: string; qty: number }>();
-    const stamp = new Map<string, { garment: string; print: string; qty: number; orders: Set<string> }>();
+    const collect = new Map<string, { item_id: string; type: string; color: string; color_hex: string | null; size: string; qty: number }>();
+    const stamp = new Map<string, { key: string; garment: string; print: string; qty: number; orders: Set<string> }>();
     const cards = details.map((d, i) => {
       const pieces = d.pieces.filter((p) => p.state === 'reserved' || p.state === 'consumed');
       const blockers = d.packed_at ? [] : packBlockers(d);
       if (!d.packed_at && blockers.length === 0) {
         for (const p of pieces) {
           const key = p.garment_item_id;
-          const c = collect.get(key) ?? { type: p.garment_type_name, color: p.color_name, size: p.size_code, qty: 0 };
+          const c = collect.get(key) ?? { item_id: key, type: p.garment_type_name, color: p.color_name, color_hex: p.color_hex, size: p.size_code, qty: 0 };
           c.qty++;
           collect.set(key, c);
           const printLabel = p.print_code ?? (p.custom_print_note ? `Sob medida: ${p.custom_print_note}` : null);
           if (printLabel) {
             const sk = `${p.garment_item_id}|${printLabel}`;
-            const s = stamp.get(sk) ?? { garment: `${p.color_name} ${p.size_code}`, print: printLabel, qty: 0, orders: new Set<string>() };
+            const s = stamp.get(sk) ?? { key: sk, garment: `${p.color_name} ${p.size_code}`, print: printLabel, qty: 0, orders: new Set<string>() };
             s.qty++;
             s.orders.add(`...${last4(d.external_id)}`);
             stamp.set(sk, s);

@@ -21,6 +21,7 @@ const GROUPS: { title: string; items: NavItem[] }[] = [
       { to: '/importar', label: 'Importar', icon: 'upload' },
       { to: '/conferencia', label: 'Conferência', icon: 'scan' },
       { to: '/lotes', label: 'Lotes', icon: 'stack' },
+      { to: '/etiquetas', label: 'Etiquetas ZPL', icon: 'printer' },
       { to: '/pedidos', label: 'Pedidos', icon: 'receipt' },
     ],
   },

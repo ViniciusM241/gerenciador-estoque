@@ -6,10 +6,10 @@ import { Button, ErrorBox, Loading } from '../../components/ui';
 import { fmtDateTime } from '../../domain/dates';
 import { get } from '../../lib/api';
 
-interface Sheet {
+export interface BatchSheet {
   batch: { id: string; name: string; created_at: string };
-  collect: { type: string; color: string; size: string; qty: number }[];
-  stamp: { garment: string; print: string; qty: number; orders: string[] }[];
+  collect: { item_id: string; type: string; color: string; color_hex: string | null; size: string; qty: number }[];
+  stamp: { key: string; garment: string; print: string; qty: number; orders: string[] }[];
   cards: {
     sequence: number;
     order_id: string;
@@ -27,7 +27,7 @@ interface Sheet {
  */
 export function BatchSheetPage() {
   const { id } = useParams<{ id: string }>();
-  const sheet = useQuery({ queryKey: ['batches', id, 'sheet'], queryFn: () => get<Sheet>(`/batches/${id}/sheet`) });
+  const sheet = useQuery({ queryKey: ['batches', id, 'sheet'], queryFn: () => get<BatchSheet>(`/batches/${id}/sheet`) });
   useDocumentTitle(sheet.data && `Folha — ${sheet.data.batch.name}`);
   const [withCards, setWithCards] = useState(true);
 
@@ -43,8 +43,8 @@ export function BatchSheetPage() {
         <label className="flex items-center gap-2 text-sm">
           <input type="checkbox" checked={withCards} onChange={(e) => setWithCards(e.target.checked)} /> Incluir fichas de reserva
         </label>
-        <Link to={`/lotes/${s.batch.id}/conferencia`}>
-          <Button variant="secondary">Abrir conferência</Button>
+        <Link to={`/lotes/${s.batch.id}`}>
+          <Button variant="secondary">Voltar ao lote</Button>
         </Link>
       </div>
 
@@ -67,7 +67,7 @@ export function BatchSheetPage() {
           </thead>
           <tbody>
             {s.collect.map((c) => (
-              <tr key={`${c.type}${c.color}${c.size}`} className="border-b border-dotted border-black">
+              <tr key={c.item_id} className="border-b border-dotted border-black">
                 <td className="py-1">{c.type}</td>
                 <td className="font-semibold uppercase">{c.color}</td>
                 <td className="font-semibold">{c.size}</td>
@@ -95,7 +95,7 @@ export function BatchSheetPage() {
             </thead>
             <tbody>
               {s.stamp.map((x) => (
-                <tr key={x.garment + x.print} className="border-b border-dotted border-black">
+                <tr key={x.key} className="border-b border-dotted border-black">
                   <td className="py-1 uppercase">{x.garment}</td>
                   <td className="font-semibold">→ {x.print}</td>
                   <td className="text-right font-bold">{x.qty}</td>

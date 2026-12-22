@@ -4,7 +4,7 @@ import { BaseError, ConnectionError, DatabaseError, UniqueConstraintError, Forei
 const CHECK_MESSAGES: Record<string, string> = {
   stock_balances_reserved_check: 'A operação deixaria o saldo reservado negativo',
   stock_balances_incoming_check: 'A operação deixaria o saldo a caminho negativo',
-  purchase_items_qty: 'Quantidade recebida/cancelada maior que a pedida',
+  purchase_items_qty: 'Só é possível cancelar o que ainda falta receber',
 };
 
 /**
