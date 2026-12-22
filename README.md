@@ -65,7 +65,7 @@ São dois projetos na Vercel a partir do mesmo repositório (API e site) e um pr
 
 ### 1. Supabase
 
-1. Crie o projeto na região **São Paulo (sa-east-1)**, a mesma das funções da Vercel (`gru1`).
+1. Crie o projeto na mesma região das funções da Vercel (`regions` em [api/vercel.json](api/vercel.json)): hoje **West US (Oregon, us-west-2)** ↔ `pdx1`. Para São Paulo, use **sa-east-1** ↔ `gru1`.
 2. **Project Settings → Database**: anote a senha e baixe o certificado em **SSL Configuration** (vai em `DATABASE_CA_CERT`).
 3. Em **Connect**, copie duas strings:
    - **Transaction pooler** (porta `6543`): para a API (`DATABASE_URL` na Vercel);
@@ -86,7 +86,7 @@ São dois projetos na Vercel a partir do mesmo repositório (API e site) e um pr
 
 ### 2. API na Vercel
 
-**Add New → Project**, importe o repositório e defina **Root Directory = `api`**. O resto vem de [api/vercel.json](api/vercel.json) (build, região `gru1`, função `api/index.js` com até 300 s, todas as rotas para ela).
+**Add New → Project**, importe o repositório e defina **Root Directory = `api`**. O resto vem de [api/vercel.json](api/vercel.json) (build, região `pdx1`, função `api/index.js` com até 300 s, todas as rotas para ela).
 
 | Variável | Valor |
 | --- | --- |
