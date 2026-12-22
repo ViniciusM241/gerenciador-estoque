@@ -20,12 +20,14 @@ export interface LabelSize {
   dpmm: number;
 }
 
+const ID_ONLY = /^\^XA\s*(\^ID[^^]*\^FS\s*)+\^XZ$/i;
+
 /**
  * Quantidade de etiquetas (blocos ^XA … ^XZ). Blocos que só apagam um gráfico
  * da memória da impressora (^XA^IDR:...^XZ, comuns na Shopee) não contam.
  */
 export function countLabels(zpl: string) {
-  return (zpl.match(/\^XA[\s\S]*?(?:\^XZ|$)/gi) ?? []).filter((b) => !/^\^XA\s*(\^ID[^^]*\^FS\s*)+\^XZ$/i.test(b.trim())).length;
+  return splitLabels(zpl).labels.length;
 }
 
 /** Tamanho declarado no próprio ZPL (^PW largura e ^LL comprimento, em pontos). */
@@ -52,10 +54,54 @@ export function normalizeZpl(zpl: string): string {
   });
 }
 
-/** Renderiza todas as etiquetas; devolve PNGs em base64. */
-export async function renderLabels(zpl: string, size: LabelSize): Promise<string[]> {
+/**
+ * Separa o texto em etiquetas: cada trecho vai até o próximo ^XZ e leva junto
+ * os gráficos (~DG) baixados antes dele. Blocos que só apagam gráficos da
+ * memória são descartados. O que sobra depois do último ^XZ é uma etiqueta
+ * incompleta (texto cortado ao copiar).
+ */
+export function splitLabels(zpl: string): { labels: string[]; incomplete: boolean } {
+  const labels: string[] = [];
+  const re = /[\s\S]*?\^XZ/gi;
+  let m: RegExpExecArray | null;
+  let end = 0;
+  while ((m = re.exec(zpl))) {
+    end = re.lastIndex;
+    const chunk = m[0].trim();
+    if (!/\^XA/i.test(chunk) || ID_ONLY.test(chunk)) continue;
+    labels.push(chunk);
+  }
+  const rest = zpl.slice(end);
+  return { labels, incomplete: rest.trim().length > 0 && /~DG|\^XA/i.test(rest) };
+}
+
+export interface RenderResult {
+  pngs: string[];
+  /** Números (1, 2, …) das etiquetas que o renderizador recusou. */
+  failed: { label: number; message: string }[];
+  /** O texto termina no meio de uma etiqueta. */
+  incomplete: boolean;
+}
+
+/**
+ * Renderiza etiqueta por etiqueta, para que uma com defeito não impeça as
+ * outras de irem para o PDF.
+ */
+export async function renderLabels(zpl: string, size: LabelSize): Promise<RenderResult> {
   const z = await loadApi();
-  return z.zplToBase64MultipleAsync(normalizeZpl(zpl), size.widthMm, size.heightMm, size.dpmm);
+  const { labels, incomplete } = splitLabels(zpl);
+  const pngs: string[] = [];
+  const failed: RenderResult['failed'] = [];
+  for (const [i, label] of labels.entries()) {
+    try {
+      pngs.push(...(await z.zplToBase64MultipleAsync(normalizeZpl(label), size.widthMm, size.heightMm, size.dpmm)));
+    } catch (e) {
+      // Só a mensagem curta: o erro do renderizador repete o ZPL (dados do comprador).
+      const msg = e instanceof Error ? e.message : String(e);
+      failed.push({ label: i + 1, message: /unexpected EOF/i.test(msg) ? 'gráfico incompleto' : 'não foi possível ler' });
+    }
+  }
+  return { pngs, failed, incomplete };
 }
 
 const MM_TO_PT = 72 / 25.4;

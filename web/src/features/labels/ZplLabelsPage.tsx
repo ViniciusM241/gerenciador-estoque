@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { Button, Card, ErrorBox, Field, Notice, PageTitle, Select } from '../../components/ui';
-import { countLabels, detectSize, labelsToPdf, renderLabels, type LabelSize } from '../../lib/zpl';
+import { detectSize, labelsToPdf, renderLabels, splitLabels, type LabelSize, type RenderResult } from '../../lib/zpl';
 
 const PRESETS = [
   { value: '100x150', label: '10 × 15 cm (Shopee / térmica)', widthMm: 100, heightMm: 150 },
@@ -15,6 +15,8 @@ interface Result {
   pages: number;
   previews: string[];
   size: { widthMm: number; heightMm: number };
+  failed: RenderResult['failed'];
+  incomplete: boolean;
 }
 
 function fileName() {
@@ -36,7 +38,8 @@ export function ZplLabelsPage() {
   const [result, setResult] = useState<Result | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
-  const count = useMemo(() => countLabels(zpl), [zpl]);
+  const split = useMemo(() => splitLabels(zpl), [zpl]);
+  const count = split.labels.length;
   const detected = useMemo(() => detectSize(zpl, dpmm), [zpl, dpmm]);
 
   // Libera o PDF da memória ao trocar ou sair da página.
@@ -76,10 +79,14 @@ export function ZplLabelsPage() {
     setBusy(true);
     try {
       const s = size();
-      const pngs = await renderLabels(zpl, s);
-      if (pngs.length === 0) throw new Error('Nenhuma etiqueta encontrada no texto. O ZPL começa com ^XA e termina com ^XZ.');
+      const { pngs, failed, incomplete } = await renderLabels(zpl, s);
+      if (pngs.length === 0) {
+        if (failed.length) throw new Error(`Nenhuma etiqueta pôde ser lida (${failed.map((f) => `etiqueta ${f.label}: ${f.message}`).join('; ')}). Copie o ZPL de novo, completo.`);
+        if (incomplete) throw new Error('O texto termina no meio de uma etiqueta e não há nenhuma completa. Copie o ZPL de novo, completo.');
+        throw new Error('Nenhuma etiqueta encontrada no texto. O ZPL começa com ^XA e termina com ^XZ.');
+      }
       const pdf = await labelsToPdf(pngs, s);
-      setResult({ url: URL.createObjectURL(pdf), pages: pngs.length, previews: pngs.slice(0, 12), size: s });
+      setResult({ url: URL.createObjectURL(pdf), pages: pngs.length, previews: pngs.slice(0, 12), size: s, failed, incomplete });
     } catch (e) {
       setError(e instanceof Error ? e : new Error('Não foi possível ler o ZPL.'));
     } finally {
@@ -106,6 +113,7 @@ export function ZplLabelsPage() {
             )}
             <span className="ml-auto text-sm text-slate-600">
               {count > 0 ? `${count} etiqueta(s) no texto` : zpl ? 'Nenhum bloco ^XA … ^XZ encontrado' : ''}
+              {split.incomplete && <span className="ml-1 font-medium text-amber-700">+ 1 incompleta (texto cortado)</span>}
             </span>
           </div>
           <textarea
@@ -159,6 +167,18 @@ export function ZplLabelsPage() {
 
       {result && (
         <Card title="PDF pronto" count={result.pages}>
+          {(result.incomplete || result.failed.length > 0) && (
+            <div className="mb-3">
+              <Notice>
+                {result.incomplete && <p>A última etiqueta do texto está incompleta (o ZPL foi cortado ao copiar) e ficou fora do PDF. Copie de novo o arquivo completo, ou só essa etiqueta.</p>}
+                {result.failed.length > 0 && (
+                  <p>
+                    Ficaram fora do PDF: {result.failed.map((f) => `etiqueta ${f.label} (${f.message})`).join(', ')}.
+                  </p>
+                )}
+              </Notice>
+            </div>
+          )}
           <div className="flex flex-col gap-2 sm:flex-row">
             <a
               href={result.url}
